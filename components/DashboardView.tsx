@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { History, AlertTriangle, TrendingUp, ArrowUpRight, ArrowDownLeft, Activity, Filter, BarChart2, Package, ShoppingCart } from 'lucide-react';
+import { History, AlertTriangle, TrendingUp, ArrowUpRight, ArrowDownLeft, Activity, Filter, BarChart2, Package, ShoppingCart, Calendar, X } from 'lucide-react';
 import { FinancialRecord, Product } from '../types';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 
@@ -7,6 +7,21 @@ interface Props {
   financials: FinancialRecord[];
   products: Product[];
 }
+
+const MONTHS_LIST = [
+  { key: '01', label: 'Jan' },
+  { key: '02', label: 'Fev' },
+  { key: '03', label: 'Mar' },
+  { key: '04', label: 'Abr' },
+  { key: '05', label: 'Mai' },
+  { key: '06', label: 'Jun' },
+  { key: '07', label: 'Jul' },
+  { key: '08', label: 'Ago' },
+  { key: '09', label: 'Set' },
+  { key: '10', label: 'Out' },
+  { key: '11', label: 'Nov' },
+  { key: '12', label: 'Dez' },
+];
 
 const formatCurrency = (val: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
 
@@ -25,37 +40,76 @@ const StatBox = ({ title, value, sub, color, icon: Icon }: any) => (
 
 const DashboardView: React.FC<Props> = ({ financials, products }) => {
   const [selectedFilter, setSelectedFilter] = useState<'mes_atual' | 'mes_anterior' | 'todos'>('todos');
+  const [startDate, setStartDate] = useState<string>('');
+  const [endDate, setEndDate] = useState<string>('');
+  const [selectedMonths, setSelectedMonths] = useState<string[]>([]);
+  const [isPeriodPanelOpen, setIsPeriodPanelOpen] = useState<boolean>(false);
+
   const [materialViewMode, setMaterialViewMode] = useState<'top15' | 'bottom15'>('top15');
   const [financialMetricMode, setFinancialMetricMode] = useState<'ambos' | 'receita' | 'despesa'>('ambos');
   const [orderMetricMode, setOrderMetricMode] = useState<'ambos' | 'vendas' | 'compras'>('ambos');
 
+  const hasCustomDateRange = Boolean(startDate || endDate);
+  const hasSelectedMonths = selectedMonths.length > 0;
+  const isCustomFilterActive = hasCustomDateRange || hasSelectedMonths;
+
+  const toggleMonth = (monthKey: string) => {
+    setSelectedMonths(prev =>
+      prev.includes(monthKey) ? prev.filter(m => m !== monthKey) : [...prev, monthKey].sort()
+    );
+  };
+
+  const selectAllMonths = () => {
+    setSelectedMonths(MONTHS_LIST.map(m => m.key));
+  };
+
+  const clearCustomPeriod = () => {
+    setStartDate('');
+    setEndDate('');
+    setSelectedMonths([]);
+  };
+
   const filteredFinancials = useMemo(() => {
     const now = new Date();
     const currentYearMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    
+
     const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
     const prevYearMonth = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
 
     return financials.filter(f => {
       if (!f.date) return false;
+
+      // Quando o usuário define intervalo de datas e/ou meses (1 a 12), aplica ambos em conjunto
+      if (isCustomFilterActive) {
+        if (startDate && f.date < startDate) return false;
+        if (endDate && f.date > endDate) return false;
+
+        if (hasSelectedMonths) {
+          const parts = f.date.split('-');
+          const monthPart = parts[1];
+          if (!monthPart || !selectedMonths.includes(monthPart)) return false;
+        }
+        return true;
+      }
+
       if (selectedFilter === 'mes_atual') return f.date.startsWith(currentYearMonth);
       if (selectedFilter === 'mes_anterior') return f.date.startsWith(prevYearMonth);
       return true;
     });
-  }, [financials, selectedFilter]);
+  }, [financials, selectedFilter, isCustomFilterActive, startDate, endDate, hasSelectedMonths, selectedMonths]);
 
   const stats = useMemo(() => {
     const revenue = filteredFinancials
       .filter(f => f.type === 'receita' || f.type === 'entrada')
       .reduce((a, b) => a + Number(b.value), 0);
-      
+
     const expense = filteredFinancials
       .filter(f => f.type === 'despesa' || f.type === 'saida')
       .reduce((a, b) => a + Number(b.value), 0);
-      
+
     const lowStock = products.filter(p => Number(p.stock) <= Number(p.minStock)).length;
-    const estimatedNetProfit = revenue > 0 ? (revenue - expense) * 0.85 : 0; 
-    
+    const estimatedNetProfit = revenue > 0 ? (revenue - expense) * 0.85 : 0;
+
     return { revenue, expense, balance: revenue - expense, lowStock, estimatedNetProfit };
   }, [filteredFinancials, products]);
 
@@ -80,8 +134,13 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
 
     financials.forEach(f => {
       if (!f.date) return;
+      if (startDate && f.date < startDate) return;
+      if (endDate && f.date > endDate) return;
+
       const [year, month] = f.date.split('-');
-      if (year === currentYear && monthsMap[month]) {
+      const monthMatches = !hasSelectedMonths || selectedMonths.includes(month);
+
+      if (year === currentYear && monthsMap[month] && monthMatches) {
         const val = Number(f.value) || 0;
         if (f.type === 'receita' || f.type === 'entrada') {
           monthsMap[month].receita += val;
@@ -92,10 +151,14 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
       }
     });
 
-    return Object.values(monthsMap);
-  }, [financials]);
+    const allMonths = Object.values(monthsMap);
+    if (hasSelectedMonths) {
+      return MONTHS_LIST.filter(m => selectedMonths.includes(m.key)).map(m => monthsMap[m.key]);
+    }
+    return allMonths;
+  }, [financials, startDate, endDate, hasSelectedMonths, selectedMonths]);
 
-  // NOVO GRÁFICO: Pedidos de Compra vs Venda Mês a Mês (Ano Atual)
+  // Gráfico 2: Pedidos de Compra vs Venda Mês a Mês (Ano Atual)
   const yearlyOrdersData = useMemo(() => {
     const monthsMap: { [key: string]: { name: string; vendas: number; compras: number } } = {
       '01': { name: 'Jan', vendas: 0, compras: 0 },
@@ -116,13 +179,17 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
 
     financials.forEach(f => {
       if (!f.date) return;
+      if (startDate && f.date < startDate) return;
+      if (endDate && f.date > endDate) return;
+
       const [year, month] = f.date.split('-');
-      if (year === currentYear && monthsMap[month]) {
+      const monthMatches = !hasSelectedMonths || selectedMonths.includes(month);
+
+      if (year === currentYear && monthsMap[month] && monthMatches) {
         const desc = (f.description || '').toUpperCase();
         const type = (f.type || '').toLowerCase();
         const val = Number(f.value) || 0;
 
-        // Identificar se é venda ou compra pelo tipo ou descrição
         if (type === 'receita' || type === 'entrada' || desc.includes('VENDA')) {
           monthsMap[month].vendas += val;
         } else if (type === 'despesa' || type === 'saida' || desc.includes('COMPRA')) {
@@ -131,8 +198,12 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
       }
     });
 
-    return Object.values(monthsMap);
-  }, [financials]);
+    const allMonths = Object.values(monthsMap);
+    if (hasSelectedMonths) {
+      return MONTHS_LIST.filter(m => selectedMonths.includes(m.key)).map(m => monthsMap[m.key]);
+    }
+    return allMonths;
+  }, [financials, startDate, endDate, hasSelectedMonths, selectedMonths]);
 
   // Ranking Exclusivo de Materiais
   const materialRankingData = useMemo(() => {
@@ -172,6 +243,20 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
     }
   }, [products, filteredFinancials, materialViewMode]);
 
+  const activeFilterSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (startDate || endDate) {
+      const ini = startDate ? new Date(startDate + 'T12:00:00').toLocaleDateString('pt-BR') : 'Início';
+      const fim = endDate ? new Date(endDate + 'T12:00:00').toLocaleDateString('pt-BR') : 'Hoje';
+      parts.push(`${ini} até ${fim}`);
+    }
+    if (hasSelectedMonths) {
+      const labels = MONTHS_LIST.filter(m => selectedMonths.includes(m.key)).map(m => m.label);
+      parts.push(`${selectedMonths.length} ${selectedMonths.length === 1 ? 'mês' : 'meses'}: ${labels.join(', ')}`);
+    }
+    return parts.join(' • ');
+  }, [startDate, endDate, hasSelectedMonths, selectedMonths]);
+
   return (
     <div className="space-y-8 animate-in fade-in duration-500">
       <div className="flex flex-col lg:flex-row justify-between items-start lg:items-end mb-8 gap-4">
@@ -179,13 +264,50 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
           <h2 className="text-3xl font-black text-slate-800 tracking-tight leading-none">ADRIANA RECICLAGEM</h2>
           <p className="text-slate-400 font-bold text-xs uppercase tracking-widest mt-2">Painel de Gestão e Inteligência Operacional</p>
         </div>
-        
+
         <div className="flex flex-wrap items-center gap-3">
-          <div className="bg-white border border-slate-100 p-1.5 rounded-2xl flex items-center gap-1 shadow-sm">
-            <Filter size={14} className="text-slate-400 ml-2" />
-            <button onClick={() => setSelectedFilter('todos')} className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase transition-all ${selectedFilter === 'todos' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-500'}`}>Geral</button>
-            <button onClick={() => setSelectedFilter('mes_atual')} className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase transition-all ${selectedFilter === 'mes_atual' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-500'}`}>Mês Atual</button>
-            <button onClick={() => setSelectedFilter('mes_anterior')} className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase transition-all ${selectedFilter === 'mes_anterior' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-500'}`}>Mês Anterior</button>
+          <div className="bg-white border border-slate-100 p-1.5 rounded-2xl flex flex-wrap items-center gap-1 shadow-sm">
+            <Filter size={14} className="text-slate-400 ml-2 mr-1" />
+            <button
+              onClick={() => {
+                clearCustomPeriod();
+                setSelectedFilter('todos');
+              }}
+              className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase transition-all ${!isCustomFilterActive && selectedFilter === 'todos' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-500 hover:bg-slate-50'}`}
+            >
+              Geral
+            </button>
+            <button
+              onClick={() => {
+                clearCustomPeriod();
+                setSelectedFilter('mes_atual');
+              }}
+              className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase transition-all ${!isCustomFilterActive && selectedFilter === 'mes_atual' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-500 hover:bg-slate-50'}`}
+            >
+              Mês Atual
+            </button>
+            <button
+              onClick={() => {
+                clearCustomPeriod();
+                setSelectedFilter('mes_anterior');
+              }}
+              className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase transition-all ${!isCustomFilterActive && selectedFilter === 'mes_anterior' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-500 hover:bg-slate-50'}`}
+            >
+              Mês Anterior
+            </button>
+
+            <button
+              onClick={() => setIsPeriodPanelOpen(prev => !prev)}
+              className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase transition-all flex items-center gap-1.5 ${isCustomFilterActive || isPeriodPanelOpen ? 'bg-indigo-600 text-white shadow-md' : 'text-indigo-600 bg-indigo-50/70 hover:bg-indigo-100'}`}
+            >
+              <Calendar size={13} />
+              Período e Meses
+              {hasSelectedMonths && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-md bg-white/20 text-[9px] font-black">
+                  {selectedMonths.length}m
+                </span>
+              )}
+            </button>
           </div>
 
           <div className="bg-white border border-slate-100 px-6 py-3 rounded-2xl flex items-center gap-3 shadow-sm">
@@ -200,12 +322,119 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
         </div>
       </div>
 
+      {/* PAINEL COMBINADO: INTERVALO DE DATAS + SELEÇÃO SIMULTÂNEA DE 1 A 12 MESES */}
+      {(isPeriodPanelOpen || isCustomFilterActive) && (
+        <div className="bg-white rounded-[2rem] p-6 border border-indigo-100 shadow-sm space-y-5 animate-in fade-in duration-200">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div className="flex items-center gap-2">
+              <div className="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
+                <Calendar size={16} />
+              </div>
+              <div>
+                <h4 className="text-xs font-black text-slate-800 uppercase tracking-wider">
+                  Filtro Combinado por Datas e Meses (1 a 12)
+                </h4>
+                <p className="text-[11px] font-bold text-slate-400">
+                  {activeFilterSummary
+                    ? `Ativo: ${activeFilterSummary}`
+                    : 'Escolha um intervalo de datas e marque um ou mais meses ao mesmo tempo'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={selectAllMonths}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-black uppercase transition-colors"
+              >
+                Todos os 12 Meses
+              </button>
+              {isCustomFilterActive && (
+                <button
+                  type="button"
+                  onClick={clearCustomPeriod}
+                  className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-[10px] font-black uppercase transition-colors flex items-center gap-1"
+                >
+                  <X size={12} /> Limpar Filtro
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Datas */}
+            <div className="lg:col-span-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1.5">
+                  Data Inicial
+                </label>
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={e => setStartDate(e.target.value)}
+                  className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+              <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1.5">
+                  Data Final
+                </label>
+                <input
+                  type="date"
+                  value={endDate}
+                  onChange={e => setEndDate(e.target.value)}
+                  className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+            </div>
+
+            {/* Seleção simultânea de 1 a 12 meses */}
+            <div className="lg:col-span-8 bg-slate-50 p-3.5 rounded-2xl border border-slate-100">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider">
+                  Meses Selecionados ({selectedMonths.length}/12)
+                </span>
+                {hasSelectedMonths && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMonths([])}
+                    className="text-[10px] font-black text-indigo-600 hover:underline uppercase"
+                  >
+                    Desmarcar meses
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-6 md:grid-cols-12 gap-1.5">
+                {MONTHS_LIST.map(m => {
+                  const active = selectedMonths.includes(m.key);
+                  return (
+                    <button
+                      key={m.key}
+                      type="button"
+                      onClick={() => toggleMonth(m.key)}
+                      className={`py-2 rounded-xl text-[10px] font-black uppercase transition-all ${
+                        active
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'bg-white text-slate-600 border border-slate-200 hover:border-indigo-300'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-6">
         <StatBox title="Receita Bruta" value={formatCurrency(stats.revenue)} sub="Total acumulado" color="bg-emerald-500 text-emerald-600" icon={ArrowUpRight} />
         <StatBox title="Gastos Operacionais" value={formatCurrency(stats.expense)} sub="Custos de compra" color="bg-rose-500 text-rose-600" icon={ArrowDownLeft} />
         <StatBox title="Saldo em Caixa" value={formatCurrency(stats.balance)} sub="Disponível real" color="bg-indigo-500 text-indigo-600" icon={TrendingUp} />
         <StatBox title="Lucro Líquido Est." value={formatCurrency(stats.estimatedNetProfit)} sub="Margem real aprox." color="bg-teal-500 text-teal-600" icon={BarChart2} />
-        
+
         <div className="bg-slate-900 p-6 rounded-[2rem] text-white shadow-xl shadow-slate-200">
           <div className="flex justify-between items-start mb-4">
             <div className="p-3 rounded-2xl bg-amber-500 text-white">
@@ -220,7 +449,7 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
 
       {/* GRID DE GRÁFICOS */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        
+
         {/* GRÁFICO 1: COMPARATIVO ANUAL (FINANCEIRO) */}
         <div className="bg-white rounded-[2.5rem] p-8 border border-slate-100 shadow-sm flex flex-col justify-between">
            <div>
@@ -228,7 +457,7 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
                 <h3 className="font-black text-slate-800 flex items-center gap-2 uppercase text-sm tracking-tight">
                   <TrendingUp size={20} className="text-indigo-600"/> Comparativo Anual (Custos e Ganhos)
                 </h3>
-                
+
                 <div className="bg-slate-50 p-1 rounded-xl flex items-center gap-1 border border-slate-100">
                   <button onClick={() => setFinancialMetricMode('ambos')} className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase transition-all ${financialMetricMode === 'ambos' ? 'bg-indigo-600 text-white' : 'text-slate-500'}`}>Ambos</button>
                   <button onClick={() => setFinancialMetricMode('receita')} className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase transition-all ${financialMetricMode === 'receita' ? 'bg-emerald-600 text-white' : 'text-slate-500'}`}>Ganhos</button>
@@ -257,14 +486,14 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
            </div>
         </div>
 
-        {/* NOVO GRÁFICO 2: PEDIDOS DE COMPRA VS VENDA (ANUAL) */}
+        {/* GRÁFICO 2: PEDIDOS DE COMPRA VS VENDA (ANUAL) */}
         <div className="bg-white rounded-[2.5rem] p-8 border border-slate-100 shadow-sm flex flex-col justify-between">
            <div>
              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 gap-3">
                 <h3 className="font-black text-slate-800 flex items-center gap-2 uppercase text-sm tracking-tight">
                   <ShoppingCart size={20} className="text-indigo-600"/> Pedidos Compra x Venda (Anual)
                 </h3>
-                
+
                 <div className="bg-slate-50 p-1 rounded-xl flex items-center gap-1 border border-slate-100">
                   <button onClick={() => setOrderMetricMode('ambos')} className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase transition-all ${orderMetricMode === 'ambos' ? 'bg-indigo-600 text-white' : 'text-slate-500'}`}>Ambos</button>
                   <button onClick={() => setOrderMetricMode('vendas')} className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase transition-all ${orderMetricMode === 'vendas' ? 'bg-indigo-600 text-white' : 'text-slate-500'}`}>Vendas</button>
@@ -302,7 +531,7 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
               <h3 className="font-black text-slate-800 flex items-center gap-2 uppercase text-sm tracking-tight">
                 <Package size={20} className="text-indigo-600"/> Ranking de Materiais (Produtos)
               </h3>
-              
+
               <div className="bg-slate-50 p-1 rounded-xl flex items-center gap-1 border border-slate-100">
                 <button onClick={() => setMaterialViewMode('top15')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase transition-all ${materialViewMode === 'top15' ? 'bg-indigo-600 text-white' : 'text-slate-500'}`}>Top 15 Mais</button>
                 <button onClick={() => setMaterialViewMode('bottom15')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase transition-all ${materialViewMode === 'bottom15' ? 'bg-indigo-600 text-white' : 'text-slate-500'}`}>Top 15 Menos</button>
