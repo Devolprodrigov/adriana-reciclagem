@@ -3,12 +3,10 @@ import {
   LayoutDashboard, Package, ShoppingCart, DollarSign, FileText,
   Scale, User, Briefcase, Sparkles, Truck, LogOut, KeyRound
 } from 'lucide-react';
-// Importações do seu arquivo de configuração local
 import {
   auth, db, signInWithEmailAndPassword, signOut, onAuthStateChanged, FirebaseUser,
   collection, onSnapshot, query, orderBy
 } from './firebase';
-// Importações da biblioteca oficial do Firebase
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { updatePassword } from 'firebase/auth';
 import { Product, CustomerPF, CustomerPJ, FinancialRecord, ActiveTab } from './types';
@@ -25,6 +23,12 @@ import AIInsightsView from './components/AIInsightsView';
 
 const ACTIVE_TAB_STORAGE_KEY = 'adriana_erp_active_tab';
 const OPERATOR_ALLOWED_TABS: ActiveTab[] = ['pf-clientes', 'pj-clientes', 'pedidos'];
+const ADMIN_EMAILS = [
+  'rodrigovieiradev@outlook.com',
+  'rodrigorv@erpadriana.com.br',
+  'tstrodrigovieira@gmail.com'
+];
+const ADMIN_UIDS = ['iNZ5xsLgNzeQQU9XPUMo8amQNNf2'];
 
 const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
@@ -39,7 +43,6 @@ const App: React.FC = () => {
   const [isAuthReady, setIsAuthReady] = useState(false);
   const [notification, setNotification] = useState<string | null>(null);
 
-  // Estados para controle de troca de senha obrigatória
   const [isFirstLogin, setIsFirstLogin] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -49,18 +52,14 @@ const App: React.FC = () => {
   const [customersPF, setCustomersPF] = useState<CustomerPF[]>([]);
   const [customersPJ, setCustomersPJ] = useState<CustomerPJ[]>([]);
   const [financials, setFinancials] = useState<FinancialRecord[]>([]);
-  const [orders, setOrders] = useState<any[]>([]);
 
-  // Persiste a aba escolhida para manter mesmo após atualizar a página
   useEffect(() => {
     if (user) {
       localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
     }
   }, [activeTab, user]);
 
-  // Função para inicializar preventivamente os perfis no Firestore
   const inicializarUsuariosSistema = async () => {
-    // 1. Cadastra automaticamente a Maria Eduarda como ADMIN via código caso não esteja no banco
     try {
       const mariaIdRef = doc(db, 'usuarios', 'iNZ5xsLgNzeQQU9XPUMo8amQNNf2');
       const mariaSnap = await getDoc(mariaIdRef);
@@ -74,7 +73,6 @@ const App: React.FC = () => {
       console.error("Erro ao registrar Maria Eduarda Admin:", e);
     }
 
-    // 2. Cadastra os operadores padrão
     const listaOperadores = ['RAFAEL', 'FÁBIO', 'ARBYS', 'JOHNNYS', 'KEVIN', 'ANDREA'];
     for (const nomeOp of listaOperadores) {
       try {
@@ -89,7 +87,6 @@ const App: React.FC = () => {
     }
   };
 
-  // 1. Monitorar Autenticação e Buscar Cargo/Nome
   useEffect(() => {
     inicializarUsuariosSistema();
 
@@ -101,15 +98,27 @@ const App: React.FC = () => {
         }
 
         const savedTab = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as ActiveTab | null;
+        const emailLower = (u.email || '').toLowerCase();
+        const isRodrigoEmail = ADMIN_EMAILS.includes(emailLower);
+        const isHardcodedAdmin = ADMIN_UIDS.includes(u.uid) || isRodrigoEmail;
 
         try {
           const userDocRef = doc(db, 'usuarios', u.uid);
           const userDocSnap = await getDoc(userDocRef);
+
           if (userDocSnap.exists()) {
             const userData = userDocSnap.data();
-            const role = userData.role || 'operador';
-            setUserRole(role);
+            const role = isHardcodedAdmin ? 'admin' : (userData.role || 'operador');
 
+            if (isHardcodedAdmin && userData.role !== 'admin') {
+              await setDoc(userDocRef, {
+                nome: userData.nome || (isRodrigoEmail ? 'RODRIGO' : 'ADMIN'),
+                email: u.email,
+                role: 'admin'
+              }, { merge: true });
+            }
+
+            setUserRole(role);
             if (role === 'operador') {
               const validOperatorTab =
                 savedTab && OPERATOR_ALLOWED_TABS.includes(savedTab) ? savedTab : 'pedidos';
@@ -118,25 +127,32 @@ const App: React.FC = () => {
               setActiveTab(savedTab || 'dashboard');
             }
 
-            const nameIdentified = userData.nome || u.email?.split('@')[0] || 'Usuário';
+            const nameIdentified =
+              userData.nome ||
+              (isRodrigoEmail ? 'RODRIGO' : u.email?.split('@')[0]) ||
+              'Usuário';
             setUserName(nameIdentified);
+          } else if (isHardcodedAdmin) {
+            const adminName = isRodrigoEmail ? 'RODRIGO' : 'MARIA EDUARDA';
+            await setDoc(userDocRef, {
+              nome: adminName,
+              email: u.email,
+              role: 'admin'
+            });
+            setUserRole('admin');
+            setUserName(adminName);
+            setActiveTab(savedTab || 'dashboard');
           } else {
-            if (u.uid === 'iNZ5xsLgNzeQQU9XPUMo8amQNNf2') {
-              setUserRole('admin');
-              setUserName('MARIA EDUARDA');
-              setActiveTab(savedTab || 'dashboard');
-            } else {
-              setUserRole('operador');
-              setUserName(u.email?.split('@')[0]?.toUpperCase() || 'OPERADOR');
-              const validOperatorTab =
-                savedTab && OPERATOR_ALLOWED_TABS.includes(savedTab) ? savedTab : 'pedidos';
-              setActiveTab(validOperatorTab);
-            }
+            setUserRole('operador');
+            setUserName(u.email?.split('@')[0]?.toUpperCase() || 'OPERADOR');
+            const validOperatorTab =
+              savedTab && OPERATOR_ALLOWED_TABS.includes(savedTab) ? savedTab : 'pedidos';
+            setActiveTab(validOperatorTab);
           }
         } catch (error) {
-          if (u.uid === 'iNZ5xsLgNzeQQU9XPUMo8amQNNf2') {
+          if (isHardcodedAdmin) {
             setUserRole('admin');
-            setUserName('MARIA EDUARDA');
+            setUserName(isRodrigoEmail ? 'RODRIGO' : 'MARIA EDUARDA');
             setActiveTab(savedTab || 'dashboard');
           } else {
             setUserRole('operador');
@@ -157,14 +173,12 @@ const App: React.FC = () => {
     return () => unsubscribe();
   }, [password]);
 
-  // 2. Carregar Dados em Tempo Real para Qualquer Nível de Usuário Autenticado
   useEffect(() => {
     if (!user) {
       setProducts([]);
       setCustomersPF([]);
       setCustomersPJ([]);
       setFinancials([]);
-      setOrders([]);
       return;
     }
 
@@ -187,20 +201,14 @@ const App: React.FC = () => {
       }, (error) => console.error("Erro Financeiro:", error)
     );
 
-    const unsubOrders = onSnapshot(collection(db, 'orders'), (s) => {
-      setOrders(s.docs.map(d => ({ ...d.data(), id: d.id })) as any);
-    }, (error) => console.error("Erro Pedidos:", error));
-
     return () => {
       unsubProducts();
       unsubPF();
       unsubPJ();
       unsubFinancials();
-      unsubOrders();
     };
   }, [user, userRole]);
 
-  // 3. Lógica para trocar a senha padrão por uma nova
   const handleForceChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newPassword.length < 6) {
@@ -253,7 +261,6 @@ const App: React.FC = () => {
     </div>
   );
 
-  // TELA 1: LOGIN COMUM
   if (!user) {
     return (
       <div className="h-screen flex items-center justify-center bg-slate-900 p-6">
@@ -270,7 +277,6 @@ const App: React.FC = () => {
     );
   }
 
-  // TELA 2: TRAVA DE PRIMEIRO ACESSO (Obriga a mudar se a senha for 123456)
   if (isFirstLogin) {
     return (
       <div className="h-screen flex items-center justify-center bg-slate-900 p-6">
@@ -302,7 +308,6 @@ const App: React.FC = () => {
     );
   }
 
-  // CONFIGURAÇÃO DOS MENUS
   const menuItems = userRole === 'admin'
     ? [
         { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard size={18}/> },
@@ -357,7 +362,7 @@ const App: React.FC = () => {
         <div className="flex-1 overflow-y-auto p-10">
           <div className="max-w-7xl mx-auto">
             {activeTab === 'dashboard' && userRole === 'admin' && (
-              <DashboardView financials={financials} products={products} orders={orders} />
+              <DashboardView financials={financials} products={products} />
             )}
             {activeTab === 'produtos' && userRole === 'admin' && <ProdutosView products={products} notify={notify} />}
             {activeTab === 'estoque' && userRole === 'admin' && <EstoqueView products={products} notify={notify} />}
