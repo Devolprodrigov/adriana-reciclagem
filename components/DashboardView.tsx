@@ -3,53 +3,10 @@ import { History, AlertTriangle, TrendingUp, ArrowUpRight, ArrowDownLeft, Activi
 import { FinancialRecord, Product } from '../types';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 
-interface OrderItemLike {
-  productId?: string;
-  productCode?: string;
-  code?: string;
-  productName?: string;
-  name?: string;
-  material?: string;
-  description?: string;
-  quantity?: number;
-  qty?: number;
-  weight?: number;
-  peso?: number;
-  price?: number;
-  unitPrice?: number;
-  total?: number;
-  subtotal?: number;
-  value?: number;
-}
-
-interface OrderLike {
-  id?: string;
-  date?: string;
-  createdAt?: any;
-  type?: string;
-  kind?: string;
-  operation?: string;
-  status?: string;
-  total?: number;
-  totalValue?: number;
-  value?: number;
-  items?: OrderItemLike[];
-  products?: OrderItemLike[];
-  orderItems?: OrderItemLike[];
-  productId?: string;
-  productCode?: string;
-  code?: string;
-  productName?: string;
-  material?: string;
-  quantity?: number;
-  weight?: number;
-  peso?: number;
-}
-
 interface Props {
   financials: FinancialRecord[];
   products: Product[];
-  orders?: OrderLike[];
+  orders?: any[];
 }
 
 const MONTHS_LIST = [
@@ -83,18 +40,17 @@ const getSignificantTokens = (text: string): string[] =>
     .split(' ')
     .filter(token => token.length >= 2 && !STOP_WORDS.has(token));
 
-// Agrupa variações do mesmo material (ex: Perfil Natural/Colorido/Reciclagem -> Perfil de Alumínio)
 const getMaterialFamilyName = (rawName: string): string => {
   const norm = normalizeText(rawName);
-  if (norm.includes('PERFIL')) return 'Perfil de Alumínio (Geral)';
-  if (norm.includes('COBRE MEL')) return 'Cobre Mel (Geral)';
-  if (norm.includes('COBRE MISTO')) return 'Cobre Misto (Geral)';
-  if (norm.includes('PAPELAO')) return 'Papelão (Geral)';
-  if (norm.includes('LATINHA')) return 'Latinha (Geral)';
-  if (norm.includes('PANELA')) return 'Panela de Alumínio (Geral)';
-  if (norm.includes('RADIADOR')) return 'Radiador (Geral)';
-  if (norm.includes('MOTOR DE GELADEIRA')) return 'Motor de Geladeira (Geral)';
-  if (norm.includes('ANTIMONIO')) return 'Antimônio (Geral)';
+  if (norm.includes('PERFIL')) return 'Perfil de Alumínio';
+  if (norm.includes('COBRE MEL')) return 'Cobre Mel';
+  if (norm.includes('COBRE MISTO')) return 'Cobre Misto';
+  if (norm.includes('PAPELAO')) return 'Papelão';
+  if (norm.includes('LATINHA')) return 'Latinha';
+  if (norm.includes('PANELA')) return 'Panela de Alumínio';
+  if (norm.includes('RADIADOR')) return 'Radiador';
+  if (norm.includes('MOTOR DE GELADEIRA')) return 'Motor de Geladeira';
+  if (norm.includes('ANTIMONIO')) return 'Antimônio';
   return rawName.trim();
 };
 
@@ -213,11 +169,13 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
   }, [orders, matchesActivePeriod, isCustomFilterActive, selectedFilter]);
 
   const stats = useMemo(() => {
-    const revenue = filteredFinancials
+    const activeRecords = filteredFinancials.filter(f => (f as any).status !== 'cancelado');
+
+    const revenue = activeRecords
       .filter(f => f.type === 'receita' || f.type === 'entrada')
       .reduce((a, b) => a + Number(b.value), 0);
 
-    const expense = filteredFinancials
+    const expense = activeRecords
       .filter(f => f.type === 'despesa' || f.type === 'saida')
       .reduce((a, b) => a + Number(b.value), 0);
 
@@ -247,6 +205,7 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
     const currentYear = new Date().getFullYear().toString();
 
     financials.forEach(f => {
+      if ((f as any).status === 'cancelado') return;
       const dateStr = normalizeDateStr(f.date);
       if (!dateStr) return;
       if (startDate && dateStr < startDate) return;
@@ -292,6 +251,7 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
     const currentYear = new Date().getFullYear().toString();
 
     financials.forEach(f => {
+      if ((f as any).status === 'cancelado') return;
       const dateStr = normalizeDateStr(f.date);
       if (!dateStr) return;
       if (startDate && dateStr < startDate) return;
@@ -305,9 +265,9 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
         const type = (f.type || '').toLowerCase();
         const val = Number(f.value) || 0;
 
-        if (type === 'receita' || type === 'entrada' || desc.includes('VENDA')) {
+        if (type === 'receita' || type === 'entrada' || desc.startsWith('VENDA') || desc.includes('VENDA')) {
           monthsMap[month].vendas += val;
-        } else if (type === 'despesa' || type === 'saida' || desc.includes('COMPRA')) {
+        } else if (type === 'despesa' || type === 'saida' || desc.startsWith('COMPRA') || desc.includes('COMPRA')) {
           monthsMap[month].compras += val;
         }
       }
@@ -324,25 +284,17 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
     interface MaterialMetric {
       name: string;
       fullName: string;
-      unidadesVendidas: number;
-      receitaVendas: number;
-      custoCompras: number;
+      kgOuUnVendidos: number;
       retornoFinanceiro: number;
-      qtdPedidosVenda: number;
+      qtdVendas: number;
     }
 
     const materialMap = new Map<string, MaterialMetric>();
-    const productByIdOrCode = new Map<string, Product>();
 
     const indexedProducts = products
       .filter(p => p.name && p.name.trim())
       .map(p => {
         const cleanName = p.name.trim().replace(/\s+/g, ' ');
-        if (p.id) productByIdOrCode.set(String(p.id).trim(), p);
-        const anyProd = p as any;
-        if (anyProd.code) productByIdOrCode.set(String(anyProd.code).trim(), p);
-        if (anyProd.codigo) productByIdOrCode.set(String(anyProd.codigo).trim(), p);
-
         return {
           product: p,
           name: cleanName,
@@ -366,30 +318,28 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
         materialMap.set(normKey, {
           name: shortName,
           fullName: bucketFull,
-          unidadesVendidas: 0,
-          receitaVendas: 0,
-          custoCompras: 0,
+          kgOuUnVendidos: 0,
           retornoFinanceiro: 0,
-          qtdPedidosVenda: 0,
+          qtdVendas: 0,
         });
       }
       return materialMap.get(normKey)!;
     };
 
-    const resolveProduct = (text: string, idOrCode?: string): Product | null => {
-      if (idOrCode && productByIdOrCode.has(String(idOrCode).trim())) {
-        return productByIdOrCode.get(String(idOrCode).trim())!;
-      }
-
+    const resolveProduct = (text: string): Product | null => {
       const normText = normalizeText(text);
       if (!normText) return null;
 
-      // Tratamento especial para variações de Perfil (ex.: "Perfil de Alumínio", "Perfil", "Perfil Natural", "Perfil Colorido")
       if (normText.includes('PERFIL')) {
         if (normText.includes('COLORIDO')) {
-          return indexedProducts.find(p => p.normalized.includes('PERFIL COLORIDO'))?.product || null;
+          return (
+            indexedProducts.find(p => p.normalized.includes('PERFIL COLORIDO') && p.normalized.includes('RECICLAGEM'))?.product ||
+            indexedProducts.find(p => p.normalized.includes('PERFIL COLORIDO'))?.product ||
+            null
+          );
         }
         return (
+          indexedProducts.find(p => p.normalized.includes('PERFIL NATURAL') && p.normalized.includes('LIMPO'))?.product ||
           indexedProducts.find(p => p.normalized.includes('PERFIL NATURAL'))?.product ||
           indexedProducts.find(p => p.normalized.includes('PERFIL'))?.product ||
           null
@@ -427,154 +377,96 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
       return bestProd;
     };
 
-    // 1. Agrega vendas vindas de `orders`
-    filteredOrders.forEach(order => {
-      const orderType = normalizeText(String(order.type || order.kind || order.operation || ''));
-      const isPurchaseOrder = orderType.includes('COMPRA') || orderType.includes('ENTRADA');
-      if (isPurchaseOrder) return;
-
-      const rawItems = Array.isArray(order.items)
-        ? order.items
-        : Array.isArray(order.products)
-        ? order.products
-        : Array.isArray(order.orderItems)
-        ? order.orderItems
-        : [];
-
-      if (rawItems.length > 0) {
-        rawItems.forEach(item => {
-          const rawLabel =
-            item.productName ||
-            item.name ||
-            item.material ||
-            item.description ||
-            '';
-          const matchedProd = resolveProduct(rawLabel, item.productId || item.productCode || item.code);
-          const resolvedName = matchedProd?.name || rawLabel.trim();
-          if (!resolvedName) return;
-
-          const entry = getOrCreateMaterial(resolvedName);
-          const qty = Number(item.quantity ?? item.qty ?? item.weight ?? item.peso ?? 0) || 0;
-          const anyProd = matchedProd as any;
-          const catalogSellPrice = Number(anyProd?.sellPrice ?? anyProd?.salePrice ?? anyProd?.price ?? anyProd?.costPrice ?? 0) || 0;
-          const unitVal = Number(item.price ?? item.unitPrice ?? catalogSellPrice) || 0;
-          const lineTotal =
-            Number(item.total ?? item.subtotal ?? item.value ?? 0) ||
-            (qty > 0 && unitVal > 0 ? qty * unitVal : 0);
-
-          entry.unidadesVendidas += qty > 0 ? qty : 1;
-          entry.receitaVendas += lineTotal;
-          entry.qtdPedidosVenda += 1;
-        });
-      } else {
-        const directLabel = order.productName || order.material || '';
-        const matchedProd = resolveProduct(directLabel, order.productId || order.productCode || order.code);
-        const resolvedName = matchedProd?.name || directLabel.trim();
-        if (resolvedName) {
-          const entry = getOrCreateMaterial(resolvedName);
-          const qty = Number(order.quantity ?? order.weight ?? order.peso ?? 0) || 0;
-          const orderTotal = Number(order.total ?? order.totalValue ?? order.value ?? 0) || 0;
-
-          entry.unidadesVendidas += qty > 0 ? qty : 1;
-          entry.receitaVendas += orderTotal;
-          entry.qtdPedidosVenda += 1;
-        }
-      }
-    });
-
-    // 2. Agrega receitas de vendas e custos vindos de `financials`
+    // 1. Lê vendas registradas no `financials` (onde o `OrdersView` grava `itemsSnapshot` e `type: 'receita'` / `VENDA - ...`)
     filteredFinancials.forEach(f => {
+      if ((f as any).status === 'cancelado') return;
+
       const desc = (f.description || '').trim();
       const cat = (f.category || '').trim();
-      const combinedText = `${desc} ${cat}`;
-      const matchedProd = resolveProduct(combinedText);
-      const normCombined = normalizeText(combinedText);
-
-      // Se a descrição mencionar "PERFIL DE ALUMINIO" mesmo sem bater em um único item, garante entrada na família Perfil
-      const fallbackName = !matchedProd && normCombined.includes('PERFIL') ? 'Perfil Natural limpo' : null;
-      const resolvedName = matchedProd?.name || fallbackName;
-      if (!resolvedName) return;
-
-      const entry = getOrCreateMaterial(resolvedName);
-      const val = Number(f.value) || 0;
       const typeNorm = normalizeText(String(f.type || ''));
+      const descNorm = normalizeText(desc);
 
-      const qtyMatch = normCombined.match(/(\d+(?:[.,]\d+)?)\s*(KG|QUILOS?|UN|UNIDADES?|TON)\b/);
-      const parsedQty = qtyMatch ? Number(qtyMatch[1].replace(',', '.')) || 0 : 0;
-
-      const isSaleRevenue =
+      const isSale =
         typeNorm === 'RECEITA' ||
         typeNorm === 'ENTRADA' ||
-        normCombined.includes('VENDA') ||
-        normCombined.includes('FATURAMENTO');
+        descNorm.startsWith('VENDA') ||
+        descNorm.includes('VENDA');
 
-      const isExpenseCost =
-        typeNorm === 'DESPESA' ||
-        typeNorm === 'SAIDA' ||
-        normCombined.includes('COMPRA') ||
-        normCombined.includes('CUSTO');
+      if (!isSale) return;
 
-      if (isSaleRevenue) {
-        entry.receitaVendas += val;
-        entry.unidadesVendidas += parsedQty > 0 ? parsedQty : 1;
-        entry.qtdPedidosVenda += 1;
-      } else if (isExpenseCost) {
-        entry.custoCompras += val;
+      const itemsSnapshot = (f as any).itemsSnapshot;
+      if (Array.isArray(itemsSnapshot) && itemsSnapshot.length > 0) {
+        itemsSnapshot.forEach((item: any) => {
+          const rawItemName = item.productName || item.name || item.material || '';
+          const matchedProd = resolveProduct(rawItemName);
+          const resolvedName = matchedProd?.name || rawItemName.trim();
+          if (!resolvedName) return;
+
+          const qty = Number(item.quantity ?? 0) || 0;
+          const unitPrice = Number(item.customPrice ?? item.price ?? 0) || 0;
+          const itemTotal = qty * unitPrice > 0 ? qty * unitPrice : Number(f.value) / itemsSnapshot.length;
+
+          const entry = getOrCreateMaterial(resolvedName);
+          entry.kgOuUnVendidos += qty;
+          entry.retornoFinanceiro += itemTotal || 0;
+          entry.qtdVendas += 1;
+        });
+      } else {
+        const matchedProd = resolveProduct(`${desc} ${cat}`);
+        const resolvedName = matchedProd?.name || (normalizeText(`${desc} ${cat}`).includes('PERFIL') ? 'Perfil Natural limpo' : null);
+        if (!resolvedName) return;
+
+        const val = Number(f.value) || 0;
+        const qtySaved = Number((f as any).totalQtySaved ?? 0) || 0;
+        const entry = getOrCreateMaterial(resolvedName);
+        entry.kgOuUnVendidos += qtySaved;
+        entry.retornoFinanceiro += val;
+        entry.qtdVendas += 1;
       }
     });
 
-    // 3. Fallback caso não haja vendas vinculadas por nome no financeiro/orders: estima giro pelos produtos movimentados
-    const hasAnyRealSales = Array.from(materialMap.values()).some(m => m.receitaVendas > 0);
-    if (!hasAnyRealSales) {
-      products.forEach(p => {
-        if (!p.name || !p.name.trim()) return;
-        const anyProd = p as any;
-        const stockQty = Math.abs(Number(p.stock ?? anyProd.quantity ?? 0)) || 0;
-        const unitPrice = Number(anyProd.sellPrice ?? anyProd.salePrice ?? anyProd.price ?? anyProd.costPrice ?? 0) || 0;
-        const entry = getOrCreateMaterial(p.name);
-        entry.unidadesVendidas += stockQty;
-        entry.receitaVendas += stockQty * unitPrice;
+    // 2. Caso exista coleção `orders` passada externamente, soma também
+    filteredOrders.forEach((order: any) => {
+      const items = Array.isArray(order.items) ? order.items : [];
+      items.forEach((item: any) => {
+        const rawName = item.productName || item.name || '';
+        const matchedProd = resolveProduct(rawName);
+        const resolvedName = matchedProd?.name || rawName.trim();
+        if (!resolvedName) return;
+
+        const qty = Number(item.quantity ?? 0) || 0;
+        const price = Number(item.customPrice ?? item.price ?? 0) || 0;
+        const entry = getOrCreateMaterial(resolvedName);
+        entry.kgOuUnVendidos += qty;
+        entry.retornoFinanceiro += qty * price;
+        entry.qtdVendas += 1;
       });
-    }
-
-    const list = Array.from(materialMap.values()).map(item => {
-      const retornoFinanceiro =
-        item.custoCompras > 0 && item.receitaVendas > item.custoCompras
-          ? item.receitaVendas - item.custoCompras
-          : item.receitaVendas;
-
-      return {
-        ...item,
-        retornoFinanceiro,
-      };
     });
 
-    const soldOnly = list.filter(m => m.retornoFinanceiro > 0 || m.qtdPedidosVenda > 0);
-    const baseList = soldOnly.length > 0 ? soldOnly : list;
+    const list = Array.from(materialMap.values()).filter(
+      m => m.retornoFinanceiro > 0 || m.kgOuUnVendidos > 0 || m.qtdVendas > 0
+    );
 
-    const sortedMostSold = [...baseList].sort((a, b) => {
+    const sortedMostSold = [...list].sort((a, b) => {
       if (b.retornoFinanceiro !== a.retornoFinanceiro) {
         return b.retornoFinanceiro - a.retornoFinanceiro;
       }
-      if (b.unidadesVendidas !== a.unidadesVendidas) {
-        return b.unidadesVendidas - a.unidadesVendidas;
-      }
-      return b.qtdPedidosVenda - a.qtdPedidosVenda;
+      return b.kgOuUnVendidos - a.kgOuUnVendidos;
     });
 
     if (materialViewMode === 'top10') {
       return sortedMostSold.slice(0, 10);
     }
 
-    const sortedLeastSold = [...baseList].sort((a, b) => {
+    const sortedLeastSold = [...list].sort((a, b) => {
       if (a.retornoFinanceiro !== b.retornoFinanceiro) {
         return a.retornoFinanceiro - b.retornoFinanceiro;
       }
-      return a.unidadesVendidas - b.unidadesVendidas;
+      return a.kgOuUnVendidos - b.kgOuUnVendidos;
     });
 
     return sortedLeastSold.slice(0, 10);
-  }, [products, filteredOrders, filteredFinancials, materialViewMode, materialGroupMode]);
+  }, [products, filteredFinancials, filteredOrders, materialViewMode, materialGroupMode]);
 
   const activeFilterSummary = useMemo(() => {
     const parts: string[] = [];
@@ -875,7 +767,7 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
                     onClick={() => setMaterialGroupMode('item')}
                     className={`px-3 py-2 rounded-lg text-[10px] font-black uppercase transition-all ${materialGroupMode === 'item' ? 'bg-slate-800 text-white' : 'text-slate-500'}`}
                   >
-                    Por Código/Item
+                    Por Item
                   </button>
                 </div>
 
@@ -903,10 +795,10 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
                   contentStyle={{borderRadius: '1rem', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)'}}
                   formatter={(val: any, _name: any, item: any) => {
                     const payload = item?.payload;
-                    const vendidosLabel = `${Number(payload?.unidadesVendidas || 0).toLocaleString('pt-BR')} kg/un`;
-                    const pedidosLabel = `${Number(payload?.qtdPedidosVenda || 0)} vendas`;
+                    const vendidosLabel = `${Number(payload?.kgOuUnVendidos || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kg`;
+                    const vendasLabel = `${Number(payload?.qtdVendas || 0)} vendas`;
                     return [
-                      `${formatCurrency(Number(val))} (${vendidosLabel} • ${pedidosLabel})`,
+                      `${formatCurrency(Number(val))} (${vendidosLabel} • ${vendasLabel})`,
                       `Retorno Financeiro — ${payload?.fullName || ''}`,
                     ];
                   }}
