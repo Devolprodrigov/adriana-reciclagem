@@ -1,5 +1,5 @@
 import React, { useState, useRef, useMemo } from 'react';
-import { FileText, RefreshCw, Plus, Calendar, Landmark, Search, Trash2, Coins, Award } from 'lucide-react';
+import { FileText, RefreshCw, Plus, Calendar, Landmark, Search, Trash2, Coins, Award, X } from 'lucide-react';
 import { collection, addDoc, serverTimestamp, getDocs, writeBatch, doc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { FinancialRecord } from '../types';
@@ -9,6 +9,21 @@ interface Props {
   notify: (m: string) => void;
 }
 
+const MONTHS_LIST = [
+  { key: '01', label: 'Jan' },
+  { key: '02', label: 'Fev' },
+  { key: '03', label: 'Mar' },
+  { key: '04', label: 'Abr' },
+  { key: '05', label: 'Mai' },
+  { key: '06', label: 'Jun' },
+  { key: '07', label: 'Jul' },
+  { key: '08', label: 'Ago' },
+  { key: '09', label: 'Set' },
+  { key: '10', label: 'Out' },
+  { key: '11', label: 'Nov' },
+  { key: '12', label: 'Dez' },
+];
+
 const formatCurrency = (val: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
 
 const FinanceiroView: React.FC<Props> = ({ financials, notify }) => {
@@ -17,7 +32,7 @@ const FinanceiroView: React.FC<Props> = ({ financials, notify }) => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [isCleaning, setIsCleaning] = useState(false);
   const [searchDescription, setSearchDescription] = useState('');
-  
+
   // --- INICIALIZAÇÃO DE DATAS ---
   const defaultDates = useMemo(() => {
     const d = new Date();
@@ -31,7 +46,33 @@ const FinanceiroView: React.FC<Props> = ({ financials, notify }) => {
 
   const [startDate, setStartDate] = useState<string>(defaultDates.firstDay);
   const [endDate, setEndDate] = useState<string>(defaultDates.lastDay);
+  const [selectedMonths, setSelectedMonths] = useState<string[]>([]);
+  const [isPeriodPanelOpen, setIsPeriodPanelOpen] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const hasSelectedMonths = selectedMonths.length > 0;
+
+  const toggleMonth = (monthKey: string) => {
+    setSelectedMonths(prev =>
+      prev.includes(monthKey) ? prev.filter(m => m !== monthKey) : [...prev, monthKey].sort()
+    );
+  };
+
+  const selectAllMonths = () => {
+    setSelectedMonths(MONTHS_LIST.map(m => m.key));
+  };
+
+  const clearMonthsAndDates = () => {
+    setStartDate('');
+    setEndDate('');
+    setSelectedMonths([]);
+  };
+
+  const resetCurrentMonth = () => {
+    setStartDate(defaultDates.firstDay);
+    setEndDate(defaultDates.lastDay);
+    setSelectedMonths([]);
+  };
 
   // --- LISTA DE CATEGORIAS OFICIAIS ---
   const categoriasPredefinidas = [
@@ -77,42 +118,58 @@ const FinanceiroView: React.FC<Props> = ({ financials, notify }) => {
     "OUTRAS DESPESAS"
   ];
 
-  // --- LÓGICA DE FILTRO DIÁRIO + BUSCA ---
-  const filteredFinancials = financials.filter(f => {
-    if (!f.date) return false;
-    const matchesStartDate = startDate ? f.date >= startDate : true;
-    const matchesEndDate = endDate ? f.date <= endDate : true;
-    
-    const descriptionText = (f.description || '').toLowerCase();
-    const categoryText = (f.category || '').toLowerCase();
+  // --- LÓGICA DE FILTRO POR DATAS + MÚLTIPLOS MESES (1 A 12) + BUSCA ---
+  const filteredFinancials = useMemo(() => {
     const searchText = searchDescription.toLowerCase();
-    
-    const matchesSearch = descriptionText.includes(searchText) || categoryText.includes(searchText);
-    
-    return matchesStartDate && matchesEndDate && matchesSearch;
-  });
+
+    return financials.filter(f => {
+      if (!f.date) return false;
+
+      const matchesStartDate = startDate ? f.date >= startDate : true;
+      const matchesEndDate = endDate ? f.date <= endDate : true;
+
+      const monthPart = f.date.split('-')[1];
+      const matchesMonths = !hasSelectedMonths || (monthPart && selectedMonths.includes(monthPart));
+
+      const descriptionText = (f.description || '').toLowerCase();
+      const categoryText = (f.category || '').toLowerCase();
+      const matchesSearch = descriptionText.includes(searchText) || categoryText.includes(searchText);
+
+      return matchesStartDate && matchesEndDate && matchesMonths && matchesSearch;
+    });
+  }, [financials, startDate, endDate, hasSelectedMonths, selectedMonths, searchDescription]);
+
+  const activeFinancials = useMemo(
+    () => financials.filter(f => (f as any).status !== 'cancelado'),
+    [financials]
+  );
+
+  const activeFilteredFinancials = useMemo(
+    () => filteredFinancials.filter(f => (f as any).status !== 'cancelado'),
+    [filteredFinancials]
+  );
 
   // --- STATS CALCULADOS ---
-  const totalHistoricoReceita = financials.filter(f => f.type === 'receita').reduce((a, b) => a + Number(b.value || 0), 0);
-  const totalHistoricoDespesa = financials.filter(f => f.type === 'despesa').reduce((a, b) => a + Number(b.value || 0), 0);
+  const totalHistoricoReceita = activeFinancials.filter(f => f.type === 'receita').reduce((a, b) => a + Number(b.value || 0), 0);
+  const totalHistoricoDespesa = activeFinancials.filter(f => f.type === 'despesa').reduce((a, b) => a + Number(b.value || 0), 0);
   const saldoTotalGeral = totalHistoricoReceita - totalHistoricoDespesa;
 
-  const caixinhaEntradas = financials.filter(f => f.type === 'receita' && f.paymentMethod === 'dinheiro').reduce((a, b) => a + Number(b.value || 0), 0);
-  const caixinhaSaidas = financials.filter(f => f.type === 'despesa' && f.paymentMethod === 'dinheiro').reduce((a, b) => a + Number(b.value || 0), 0);
-  const trocasPixParaDinheiro = financials.filter(f => f.category === 'TROCA DE PIX POR DINHEIRO VIVO').reduce((a, b) => a + Number(b.value || 0), 0);
-  
+  const caixinhaEntradas = activeFinancials.filter(f => f.type === 'receita' && f.paymentMethod === 'dinheiro').reduce((a, b) => a + Number(b.value || 0), 0);
+  const caixinhaSaidas = activeFinancials.filter(f => f.type === 'despesa' && f.paymentMethod === 'dinheiro').reduce((a, b) => a + Number(b.value || 0), 0);
+  const trocasPixParaDinheiro = activeFinancials.filter(f => f.category === 'TROCA DE PIX POR DINHEIRO VIVO').reduce((a, b) => a + Number(b.value || 0), 0);
+
   const saldoCaixinhaFisico = (caixinhaEntradas + trocasPixParaDinheiro) - caixinhaSaidas;
 
   const periodStats = {
-    revenue: filteredFinancials.filter(f => f.type === 'receita').reduce((a, b) => a + Number(b.value || 0), 0),
-    expense: filteredFinancials.filter(f => f.type === 'despesa').reduce((a, b) => a + Number(b.value || 0), 0),
+    revenue: activeFilteredFinancials.filter(f => f.type === 'receita').reduce((a, b) => a + Number(b.value || 0), 0),
+    expense: activeFilteredFinancials.filter(f => f.type === 'despesa').reduce((a, b) => a + Number(b.value || 0), 0),
   };
 
   // --- CÁLCULO TOP 100 CLIENTES/PARCEIROS BASEADO NO FINANCEIRO ---
   const top100Partners = useMemo(() => {
     const partnerMap: { [key: string]: { name: string; totalValue: number; visitCount: number; uniqueWeeks: Set<number> } } = {};
 
-    financials.forEach(f => {
+    activeFinancials.forEach(f => {
       if (!f.description) return;
       const parts = f.description.split(' - ');
       if (parts.length > 1) {
@@ -140,7 +197,21 @@ const FinanceiroView: React.FC<Props> = ({ financials, notify }) => {
       }))
       .sort((a, b) => b.totalValue - a.totalValue || b.visitCount - a.visitCount)
       .slice(0, 100);
-  }, [financials]);
+  }, [activeFinancials]);
+
+  const activeFilterSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (startDate || endDate) {
+      const ini = startDate ? new Date(startDate + 'T12:00:00').toLocaleDateString('pt-BR') : 'Início';
+      const fim = endDate ? new Date(endDate + 'T12:00:00').toLocaleDateString('pt-BR') : 'Hoje';
+      parts.push(`${ini} até ${fim}`);
+    }
+    if (hasSelectedMonths) {
+      const labels = MONTHS_LIST.filter(m => selectedMonths.includes(m.key)).map(m => m.label);
+      parts.push(`${selectedMonths.length} ${selectedMonths.length === 1 ? 'mês' : 'meses'}: ${labels.join(', ')}`);
+    }
+    return parts.join(' • ');
+  }, [startDate, endDate, hasSelectedMonths, selectedMonths]);
 
   const handleClearAll = async () => {
     const confirm = window.confirm("🚨 ATENÇÃO: Isso vai apagar TODOS os lançamentos financeiros permanentemente do Firebase. Confirma?");
@@ -201,8 +272,8 @@ const FinanceiroView: React.FC<Props> = ({ financials, notify }) => {
           }
         }
         notify(`${importedCount} lançamentos importados!`);
-      } catch (err) { notify("Erro ao processar PDF."); } finally { 
-        setIsProcessing(false); 
+      } catch (err) { notify("Erro ao processar PDF."); } finally {
+        setIsProcessing(false);
         if (fileInputRef.current) fileInputRef.current.value = '';
       }
     };
@@ -286,34 +357,113 @@ const FinanceiroView: React.FC<Props> = ({ financials, notify }) => {
         </div>
       </div>
 
-      {/* FILTROS DE DIAS E BUSCA */}
-      <div className="bg-white p-6 rounded-[2rem] border border-slate-100 flex flex-col lg:flex-row items-center justify-between gap-4">
-        <div className="flex flex-col sm:flex-row items-center gap-3 w-full lg:w-auto">
-          <div className="relative w-full sm:w-72">
-            <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-300" size={16} />
-            <input 
-              type="text" value={searchDescription} onChange={e => setSearchDescription(e.target.value)}
-              placeholder="Buscar por descrição ou categoria..."
-              className="w-full pl-11 pr-4 py-3 bg-slate-50 border border-slate-100 rounded-2xl font-bold text-xs uppercase outline-none focus:ring-2 ring-indigo-500/20"
-            />
+      {/* FILTROS DE DIAS, MÚLTIPLOS MESES (1 A 12) E BUSCA */}
+      <div className="bg-white p-6 rounded-[2rem] border border-slate-100 space-y-4">
+        <div className="flex flex-col lg:flex-row items-center justify-between gap-4">
+          <div className="flex flex-col sm:flex-row items-center gap-3 w-full lg:w-auto flex-wrap">
+            <div className="relative w-full sm:w-72">
+              <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-300" size={16} />
+              <input
+                type="text" value={searchDescription} onChange={e => setSearchDescription(e.target.value)}
+                placeholder="Buscar por descrição ou categoria..."
+                className="w-full pl-11 pr-4 py-3 bg-slate-50 border border-slate-100 rounded-2xl font-bold text-xs uppercase outline-none focus:ring-2 ring-indigo-500/20"
+              />
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-center gap-2 w-full sm:w-auto">
+              <div className="flex items-center gap-2 bg-slate-50 px-4 py-2 rounded-xl border border-slate-100 w-full sm:w-auto">
+                <Calendar size={14} className="text-indigo-600 shrink-0" />
+                <span className="text-[9px] font-black text-slate-400 uppercase">De:</span>
+                <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="bg-transparent font-black text-[10px] outline-none text-slate-700 uppercase cursor-pointer" />
+              </div>
+              <div className="flex items-center gap-2 bg-slate-50 px-4 py-2 rounded-xl border border-slate-100 w-full sm:w-auto">
+                <Calendar size={14} className="text-indigo-600 shrink-0" />
+                <span className="text-[9px] font-black text-slate-400 uppercase">Até:</span>
+                <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="bg-transparent font-black text-[10px] outline-none text-slate-700 uppercase cursor-pointer" />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsPeriodPanelOpen(prev => !prev)}
+              className={`px-4 py-2.5 rounded-xl text-[10px] font-black uppercase transition-all flex items-center gap-1.5 ${
+                hasSelectedMonths || isPeriodPanelOpen
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'bg-indigo-50/70 text-indigo-600 hover:bg-indigo-100'
+              }`}
+            >
+              <Calendar size={13} />
+              Meses (1 a 12)
+              {hasSelectedMonths && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-md bg-white/20 text-[9px] font-black">
+                  {selectedMonths.length}m
+                </span>
+              )}
+            </button>
           </div>
 
-          <div className="flex flex-col sm:flex-row items-center gap-2 w-full sm:w-auto">
-            <div className="flex items-center gap-2 bg-slate-50 px-4 py-2 rounded-xl border border-slate-100 w-full sm:w-auto">
-              <Calendar size={14} className="text-indigo-600 shrink-0" />
-              <span className="text-[9px] font-black text-slate-400 uppercase">De:</span>
-              <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="bg-transparent font-black text-[10px] outline-none text-slate-700 uppercase cursor-pointer" />
-            </div>
-            <div className="flex items-center gap-2 bg-slate-50 px-4 py-2 rounded-xl border border-slate-100 w-full sm:w-auto">
-              <Calendar size={14} className="text-indigo-600 shrink-0" />
-              <span className="text-[9px] font-black text-slate-400 uppercase">Até:</span>
-              <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="bg-transparent font-black text-[10px] outline-none text-slate-700 uppercase cursor-pointer" />
-            </div>
+          <div className="text-[10px] font-black text-slate-400 uppercase tracking-widest shrink-0">
+            Exibindo {filteredFinancials.length} transações
           </div>
         </div>
-        <div className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
-            Exibindo {filteredFinancials.length} transações
-        </div>
+
+        {(isPeriodPanelOpen || hasSelectedMonths) && (
+          <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 space-y-3 animate-in fade-in duration-200">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-[10px] font-black text-slate-600 uppercase tracking-wider">
+                  Seleção Simultânea de Meses ({selectedMonths.length}/12)
+                </span>
+                <p className="text-[11px] font-bold text-slate-400">
+                  {activeFilterSummary ? `Filtro ativo: ${activeFilterSummary}` : 'Marque de 1 a 12 meses para combinar com as datas'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={resetCurrentMonth}
+                  className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-600 text-[10px] font-black uppercase hover:bg-slate-100 transition-colors"
+                >
+                  Mês Atual
+                </button>
+                <button
+                  type="button"
+                  onClick={selectAllMonths}
+                  className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[10px] font-black uppercase hover:bg-slate-100 transition-colors"
+                >
+                  Todos os 12 Meses
+                </button>
+                <button
+                  type="button"
+                  onClick={clearMonthsAndDates}
+                  className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-[10px] font-black uppercase transition-colors flex items-center gap-1"
+                >
+                  <X size={12} /> Limpar Tudo
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 sm:grid-cols-6 md:grid-cols-12 gap-1.5">
+              {MONTHS_LIST.map(m => {
+                const active = selectedMonths.includes(m.key);
+                return (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => toggleMonth(m.key)}
+                    className={`py-2 rounded-xl text-[10px] font-black uppercase transition-all ${
+                      active
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'bg-white text-slate-600 border border-slate-200 hover:border-indigo-300'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* TABELA DE HISTÓRICO FILTRADA */}
@@ -335,21 +485,24 @@ const FinanceiroView: React.FC<Props> = ({ financials, notify }) => {
                    <td colSpan={5} className="px-8 py-16 text-center"><p className="font-bold text-slate-300 uppercase text-xs">Nenhum lançamento localizado neste período.</p></td>
                 </tr>
               ) : (
-                filteredFinancials.sort((a, b) => b.date.localeCompare(a.date)).map(f => (
-                  <tr key={f.id} className="hover:bg-slate-50/50 transition-colors">
-                    <td className="px-8 py-5 font-bold text-slate-400 text-xs">{f.date.split('-').reverse().join('/')}</td>
-                    <td className="px-8 py-5 font-bold text-slate-500 text-xs"><span className="bg-slate-100 px-2 py-1 rounded-md text-[10px] uppercase font-black">{f.category || 'GERAL'}</span></td>
-                    <td className="px-8 py-5 font-bold text-slate-400 text-[10px] uppercase">
-                      <span className={`px-2 py-0.5 rounded ${f.paymentMethod === 'dinheiro' ? 'bg-amber-50 text-amber-600 border border-amber-100' : 'bg-blue-50 text-blue-600 border border-blue-100'}`}>
-                        {f.paymentMethod === 'dinheiro' ? 'DINHEIRO VIVO' : 'PIX / BANCO'}
-                      </span>
-                    </td>
-                    <td className="px-8 py-5 font-black text-slate-700 text-xs uppercase">{f.description}</td>
-                    <td className={`px-8 py-5 text-right font-black ${f.type === 'receita' ? 'text-emerald-600' : 'text-rose-600'}`}>
-                      {f.type === 'receita' ? '+' : '-'} {formatCurrency(f.value)}
-                    </td>
-                  </tr>
-                ))
+                filteredFinancials.sort((a, b) => b.date.localeCompare(a.date)).map(f => {
+                  const isCancelled = (f as any).status === 'cancelado';
+                  return (
+                    <tr key={f.id} className={`hover:bg-slate-50/50 transition-colors ${isCancelled ? 'opacity-40 line-through' : ''}`}>
+                      <td className="px-8 py-5 font-bold text-slate-400 text-xs">{f.date.split('-').reverse().join('/')}</td>
+                      <td className="px-8 py-5 font-bold text-slate-500 text-xs"><span className="bg-slate-100 px-2 py-1 rounded-md text-[10px] uppercase font-black">{f.category || 'GERAL'}</span></td>
+                      <td className="px-8 py-5 font-bold text-slate-400 text-[10px] uppercase">
+                        <span className={`px-2 py-0.5 rounded ${f.paymentMethod === 'dinheiro' ? 'bg-amber-50 text-amber-600 border border-amber-100' : 'bg-blue-50 text-blue-600 border border-blue-100'}`}>
+                          {f.paymentMethod === 'dinheiro' ? 'DINHEIRO VIVO' : 'PIX / BANCO'}
+                        </span>
+                      </td>
+                      <td className="px-8 py-5 font-black text-slate-700 text-xs uppercase">{f.description}</td>
+                      <td className={`px-8 py-5 text-right font-black ${f.type === 'receita' ? 'text-emerald-600' : 'text-rose-600'}`}>
+                        {f.type === 'receita' ? '+' : '-'} {formatCurrency(f.value)}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -372,7 +525,7 @@ const FinanceiroView: React.FC<Props> = ({ financials, notify }) => {
               </div>
               <button onClick={() => setShowTop100Modal(false)} className="font-black text-slate-400 hover:text-slate-700 bg-white px-4 py-2 rounded-xl border border-slate-200 text-xs uppercase">Fechar</button>
             </div>
-            
+
             <div className="p-6 overflow-y-auto flex-1 custom-scrollbar">
               <table className="w-full text-left">
                 <thead className="bg-slate-50 text-slate-400 text-[10px] font-black uppercase tracking-widest sticky top-0">
