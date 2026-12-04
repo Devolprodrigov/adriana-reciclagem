@@ -1,5 +1,5 @@
 import React, { useState, useRef, useMemo } from 'react';
-import { FileText, RefreshCw, Plus, Calendar, Landmark, Search, Trash2, Coins, Award, X } from 'lucide-react';
+import { FileText, RefreshCw, Plus, Calendar, Landmark, Search, Trash2, Coins, Award, X, Lock, CheckCircle2 } from 'lucide-react';
 import { collection, addDoc, serverTimestamp, getDocs, writeBatch, doc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { FinancialRecord } from '../types';
@@ -8,6 +8,8 @@ interface Props {
   financials: FinancialRecord[];
   notify: (m: string) => void;
 }
+
+const RESET_CASH_PASSWORD = 'Sesmt@2017';
 
 const MONTHS_LIST = [
   { key: '01', label: 'Jan' },
@@ -32,6 +34,11 @@ const FinanceiroView: React.FC<Props> = ({ financials, notify }) => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [isCleaning, setIsCleaning] = useState(false);
   const [searchDescription, setSearchDescription] = useState('');
+
+  // Estados para o modal de senha ao zerar caixa
+  const [showResetCashModal, setShowResetCashModal] = useState(false);
+  const [resetPasswordInput, setResetPasswordInput] = useState('');
+  const [resetPasswordError, setResetPasswordError] = useState('');
 
   // --- INICIALIZAÇÃO DE DATAS ---
   const defaultDates = useMemo(() => {
@@ -213,17 +220,52 @@ const FinanceiroView: React.FC<Props> = ({ financials, notify }) => {
     return parts.join(' • ');
   }, [startDate, endDate, hasSelectedMonths, selectedMonths]);
 
-  const handleClearAll = async () => {
-    const confirm = window.confirm("🚨 ATENÇÃO: Isso vai apagar TODOS os lançamentos financeiros permanentemente do Firebase. Confirma?");
-    if (!confirm) return;
+  const openResetCashModal = () => {
+    setResetPasswordInput('');
+    setResetPasswordError('');
+    setShowResetCashModal(true);
+  };
+
+  const closeResetCashModal = () => {
+    if (isCleaning) return;
+    setShowResetCashModal(false);
+    setResetPasswordInput('');
+    setResetPasswordError('');
+  };
+
+  const handleConfirmClearAll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isCleaning) return;
+
+    if (resetPasswordInput !== RESET_CASH_PASSWORD) {
+      setResetPasswordError("Senha incorreta! Acesso negado para zerar o caixa.");
+      return;
+    }
+
     setIsCleaning(true);
+    setResetPasswordError('');
+
     try {
       const querySnapshot = await getDocs(collection(db, 'financials'));
-      const batch = writeBatch(db);
-      querySnapshot.forEach((documento) => { batch.delete(doc(db, 'financials', documento.id)); });
-      await batch.commit();
+      const docsList = querySnapshot.docs;
+      const chunkSize = 450;
+
+      for (let i = 0; i < docsList.length; i += chunkSize) {
+        const chunk = docsList.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        chunk.forEach((documento) => {
+          batch.delete(doc(db, 'financials', documento.id));
+        });
+        await batch.commit();
+      }
+
       notify("Financeiro zerado com sucesso!");
-    } catch (error: any) { alert("Erro ao limpar banco: " + error.message); } finally { setIsCleaning(false); }
+      setIsCleaning(false);
+      closeResetCashModal();
+    } catch (error: any) {
+      setResetPasswordError("Erro ao limpar banco: " + (error.message || "Tente novamente"));
+      setIsCleaning(false);
+    }
   };
 
   const handlePDFImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -314,7 +356,7 @@ const FinanceiroView: React.FC<Props> = ({ financials, notify }) => {
           <button onClick={() => setShowTop100Modal(true)} className="flex-1 md:flex-none flex items-center justify-center gap-2 px-5 py-4 bg-amber-500 text-white rounded-2xl text-[10px] font-black uppercase tracking-wider shadow-lg hover:bg-amber-600 transition-all">
             <Award size={16}/> TOP 100 PARCEIROS
           </button>
-          <button onClick={handleClearAll} disabled={isCleaning} className="flex-1 md:flex-none flex items-center justify-center gap-2 px-5 py-4 bg-rose-50 border border-rose-100 text-rose-600 rounded-2xl text-[10px] font-black uppercase hover:bg-rose-100 transition-all">
+          <button onClick={openResetCashModal} disabled={isCleaning} className="flex-1 md:flex-none flex items-center justify-center gap-2 px-5 py-4 bg-rose-50 border border-rose-100 text-rose-600 rounded-2xl text-[10px] font-black uppercase hover:bg-rose-100 transition-all">
             <Trash2 size={14}/> {isCleaning ? 'ZERANDO...' : 'ZERAR CAIXA'}
           </button>
           <input type="file" ref={fileInputRef} onChange={handlePDFImport} accept=".pdf" className="hidden" />
@@ -508,6 +550,75 @@ const FinanceiroView: React.FC<Props> = ({ financials, notify }) => {
           </table>
         </div>
       </div>
+
+      {/* MODAL DE SENHA PARA ZERAR CAIXA */}
+      {showResetCashModal && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-md z-50 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-[2.5rem] p-8 shadow-2xl animate-in zoom-in-95 relative">
+            <button
+              type="button"
+              onClick={closeResetCashModal}
+              disabled={isCleaning}
+              className="absolute top-6 right-6 p-2 text-slate-400 hover:text-slate-700 rounded-xl"
+            >
+              <X size={20} />
+            </button>
+
+            <div className="w-16 h-16 bg-rose-50 text-rose-600 rounded-2xl flex items-center justify-center mx-auto mb-5">
+              <Lock size={28} />
+            </div>
+
+            <div className="text-center space-y-2 mb-6">
+              <h2 className="text-xl font-black uppercase tracking-tight text-slate-800">Zerar Caixa Financeiro</h2>
+              <p className="text-xs font-bold text-slate-500">
+                Esta ação irá apagar todos os {financials.length} lançamentos financeiros permanentemente.
+              </p>
+            </div>
+
+            <form onSubmit={handleConfirmClearAll} className="space-y-4">
+              <div>
+                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5">
+                  Senha de Autorização
+                </label>
+                <input
+                  type="password"
+                  autoFocus
+                  required
+                  value={resetPasswordInput}
+                  onChange={e => {
+                    setResetPasswordInput(e.target.value);
+                    if (resetPasswordError) setResetPasswordError('');
+                  }}
+                  placeholder="Digite a senha de liberação..."
+                  className="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl font-bold text-sm outline-none focus:ring-2 ring-rose-500"
+                />
+                {resetPasswordError && (
+                  <p className="text-xs font-black text-rose-600 mt-2">{resetPasswordError}</p>
+                )}
+              </div>
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={closeResetCashModal}
+                  disabled={isCleaning}
+                  className="flex-1 py-4 bg-slate-100 text-slate-600 rounded-2xl font-black uppercase tracking-widest text-xs hover:bg-slate-200 transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isCleaning || !resetPasswordInput}
+                  className="flex-1 py-4 bg-rose-600 text-white rounded-2xl font-black uppercase tracking-widest text-xs shadow-lg shadow-rose-100 hover:bg-rose-700 disabled:opacity-50 transition-all flex items-center justify-center gap-2"
+                >
+                  <CheckCircle2 size={16} />
+                  {isCleaning ? 'Zerando...' : 'Confirmar'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* MODAL TOP 100 PARCEIROS */}
       {showTop100Modal && (
