@@ -1,5 +1,5 @@
-import React, { useState, useMemo } from 'react';
-import { Plus, Edit3, Trash2, Award, Calendar, TrendingUp, Filter } from 'lucide-react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { Plus, Edit3, Trash2, Award, Calendar, Filter, ChevronLeft, ChevronRight } from 'lucide-react';
 import { collection, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { CustomerPF, FinancialRecord } from '../types';
@@ -10,6 +10,28 @@ interface Props {
   notify: (m: string) => void;
 }
 
+const PAGE_SIZE = 30;
+
+const normalizeText = (str: string) => {
+  if (!str) return '';
+  return str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim();
+};
+
+const getWeekKeyFromDate = (dateStr: string): string => {
+  if (!dateStr || dateStr.length < 10) return '';
+  const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return '';
+  const utcDate = new Date(Date.UTC(y, m - 1, d));
+  const startOfYear = new Date(Date.UTC(y, 0, 1));
+  const dayDiff = Math.floor((utcDate.getTime() - startOfYear.getTime()) / 86400000);
+  const weekNum = Math.ceil((dayDiff + startOfYear.getUTCDay() + 1) / 7);
+  return `${y}-W${String(weekNum).padStart(2, '0')}`;
+};
+
 const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify }) => {
   const [showModal, setShowModal] = useState(false);
   const [showTop100Modal, setShowTop100Modal] = useState(false);
@@ -17,7 +39,8 @@ const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify })
   const [loadingCep, setLoadingCep] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
-  
+  const [currentPage, setCurrentPage] = useState(1);
+
   const [frequencyFilter, setFrequencyFilter] = useState<'todos' | 'frequente' | 'regular'>('todos');
 
   const now = new Date();
@@ -33,6 +56,10 @@ const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify })
   const [neighborhood, setNeighborhood] = useState('');
   const [city, setCity] = useState('');
   const [state, setState] = useState('');
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, frequencyFilter, customers.length]);
 
   const handleOpenModal = (customer: CustomerPF | null) => {
     setEditing(customer);
@@ -71,7 +98,7 @@ const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify })
   const handleSave = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
-    
+
     const customerData = {
       name: (fd.get('name') as string).toUpperCase(),
       cpf: fd.get('cpf') as string,
@@ -98,7 +125,7 @@ const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify })
         await addDoc(collection(db, 'customersPF'), customerData);
         notify("Cliente cadastrado com sucesso!");
       }
-      
+
       setEditing(null);
     } catch (error) {
       console.error("Erro Firebase:", error);
@@ -117,65 +144,88 @@ const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify })
     }
   };
 
-  const normalizeText = (str: string) => {
-    if (!str) return '';
-    return str.normalize('NFD').replace(/[\u0300-\u036f]/g, "").toUpperCase().trim();
-  };
+  // Pré-indexa lançamentos por partnerId e por nome normalizado (evita loop O(N*M))
+  const indexedFinancials = useMemo(() => {
+    const byId = new Map<string, FinancialRecord[]>();
+    const byName = new Map<string, FinancialRecord[]>();
+    const allWithDate: Array<{ record: FinancialRecord; normDesc: string; weekKey: string }> = [];
+
+    financials.forEach(f => {
+      if (!f.date || (f as any).status === 'cancelado') return;
+      const weekKey = getWeekKeyFromDate(f.date);
+      const normDesc = normalizeText(f.description || '');
+      const partnerId = (f as any).partnerId;
+
+      if (partnerId) {
+        const list = byId.get(String(partnerId)) || [];
+        list.push(f);
+        byId.set(String(partnerId), list);
+      }
+
+      const parts = normDesc.split(' - ');
+      if (parts.length > 1) {
+        const partnerPart = parts.slice(1).join(' - ').trim();
+        if (partnerPart) {
+          const list = byName.get(partnerPart) || [];
+          list.push(f);
+          byName.set(partnerPart, list);
+        }
+      }
+
+      allWithDate.push({ record: f, normDesc, weekKey });
+    });
+
+    return { byId, byName, allWithDate };
+  }, [financials]);
 
   const filteredFinancialsForTop100 = useMemo(() => {
-    return financials.filter(f => {
-      if (!f.date) return false;
-      const [fYear, fMonth, fDay] = f.date.split('-');
-
+    return indexedFinancials.allWithDate.filter(({ record }) => {
+      const [fYear, fMonth, fDay] = record.date.slice(0, 10).split('-');
       if (top100Year !== 'todos' && fYear !== top100Year) return false;
       if (top100Month !== 'todos' && fMonth !== top100Month) return false;
       if (top100Day !== 'todos' && fDay !== top100Day) return false;
-
       return true;
     });
-  }, [financials, top100Year, top100Month, top100Day]);
+  }, [indexedFinancials, top100Year, top100Month, top100Day]);
 
   const enrichedCustomers = useMemo(() => {
     return customers.map(c => {
-      const normalizedCustomerName = normalizeText(c.name);
-      let visitCount = 0;
-      let totalValue = 0;
-      const uniqueWeeks = new Set<number>();
+      const normName = normalizeText(c.name);
+      const matchedRecords =
+        indexedFinancials.byId.get(String(c.id)) ||
+        indexedFinancials.byName.get(normName) ||
+        [];
 
       let globalVisitCount = 0;
-      const globalUniqueWeeks = new Set<number>();
+      const globalUniqueWeeks = new Set<string>();
 
-      filteredFinancialsForTop100.forEach(f => {
-        const descNormalized = normalizeText(f.description || '');
-        const partnerIdMatch = (f as any).partnerId === c.id;
-        const nameMatch = descNormalized.includes(normalizedCustomerName);
-
-        if (partnerIdMatch || nameMatch) {
-          visitCount += 1;
-          totalValue += Number(f.value || 0);
-
-          if (f.date) {
-            const dateObj = new Date(f.date + 'T12:00:00');
-            const startOfYear = new Date(dateObj.getFullYear(), 0, 1);
-            const weekNumber = Math.ceil(((dateObj.getTime() - startOfYear.getTime()) / (24 * 60 * 60 * 1000) + startOfYear.getDay() + 1) / 7);
-            uniqueWeeks.add(weekNumber);
-          }
-        }
+      matchedRecords.forEach(f => {
+        globalVisitCount += 1;
+        const wk = getWeekKeyFromDate(f.date);
+        if (wk) globalUniqueWeeks.add(wk);
       });
 
-      financials.forEach(f => {
-        const descNormalized = normalizeText(f.description || '');
-        const partnerIdMatch = (f as any).partnerId === c.id;
-        const nameMatch = descNormalized.includes(normalizedCustomerName);
-
-        if (partnerIdMatch || nameMatch) {
-          globalVisitCount += 1;
-          if (f.date) {
-            const dateObj = new Date(f.date + 'T12:00:00');
-            const startOfYear = new Date(dateObj.getFullYear(), 0, 1);
-            const weekNumber = Math.ceil(((dateObj.getTime() - startOfYear.getTime()) / (24 * 60 * 60 * 1000) + startOfYear.getDay() + 1) / 7);
-            globalUniqueWeeks.add(weekNumber);
+      // Fallback caso algum lançamento antigo não tenha partnerId nem " - " exato
+      if (globalVisitCount === 0 && normName) {
+        indexedFinancials.allWithDate.forEach(({ record, normDesc, weekKey }) => {
+          if (normDesc.includes(normName)) {
+            globalVisitCount += 1;
+            if (weekKey) globalUniqueWeeks.add(weekKey);
           }
+        });
+      }
+
+      let periodVisitCount = 0;
+      let periodTotalValue = 0;
+      const periodUniqueWeeks = new Set<string>();
+
+      filteredFinancialsForTop100.forEach(({ record, normDesc, weekKey }) => {
+        const idMatch = (record as any).partnerId && String((record as any).partnerId) === String(c.id);
+        const nameMatch = normName && normDesc.includes(normName);
+        if (idMatch || nameMatch) {
+          periodVisitCount += 1;
+          periodTotalValue += Number(record.value || 0);
+          if (weekKey) periodUniqueWeeks.add(weekKey);
         }
       });
 
@@ -183,14 +233,14 @@ const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify })
 
       return {
         ...c,
-        visitCount,
-        uniqueWeeksCount: uniqueWeeks.size,
-        totalValue,
+        visitCount: periodVisitCount,
+        uniqueWeeksCount: periodUniqueWeeks.size,
+        totalValue: periodTotalValue,
         globalVisitCount,
         isFrequent
       };
     });
-  }, [customers, filteredFinancialsForTop100, financials]);
+  }, [customers, indexedFinancials, filteredFinancialsForTop100]);
 
   const top100Customers = useMemo(() => {
     return [...enrichedCustomers]
@@ -200,27 +250,36 @@ const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify })
   }, [enrichedCustomers]);
 
   const availableYears = useMemo(() => {
-    const yearsSet = new Set<string>();
-    yearsSet.add(currentYearStr);
-    financials.forEach(f => {
-      if (f.date) {
-        const y = f.date.split('-')[0];
-        if (y) yearsSet.add(y);
-      }
+    const yearsSet = new Set<string>([currentYearStr]);
+    indexedFinancials.allWithDate.forEach(({ record }) => {
+      const y = record.date.slice(0, 4);
+      if (y) yearsSet.add(y);
     });
     return Array.from(yearsSet).sort().reverse();
-  }, [financials, currentYearStr]);
+  }, [indexedFinancials, currentYearStr]);
 
   const filteredCustomers = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
     return enrichedCustomers.filter(c => {
-      const matchesSearch = c.name.toLowerCase().includes(searchTerm.toLowerCase()) || c.cpf.includes(searchTerm);
-      if (!matchesSearch) return false;
-
-      if (frequencyFilter === 'frequente') return c.isFrequent;
-      if (frequencyFilter === 'regular') return !c.isFrequent;
-      return true;
+      if (frequencyFilter === 'frequente' && !c.isFrequent) return false;
+      if (frequencyFilter === 'regular' && c.isFrequent) return false;
+      if (!term) return true;
+      return (c.name || '').toLowerCase().includes(term) || (c.cpf || '').includes(term);
     });
   }, [enrichedCustomers, searchTerm, frequencyFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredCustomers.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+
+  const paginatedCustomers = useMemo(() => {
+    const startIdx = (safePage - 1) * PAGE_SIZE;
+    return filteredCustomers.slice(startIdx, startIdx + PAGE_SIZE);
+  }, [filteredCustomers, safePage]);
+
+  const frequentCount = useMemo(
+    () => enrichedCustomers.filter(c => c.isFrequent).length,
+    [enrichedCustomers]
+  );
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500">
@@ -230,19 +289,20 @@ const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify })
           <p className="text-xs font-bold text-slate-400">Gerenciamento e controle de frequência anual</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
-          <input 
-            placeholder="Buscar por nome ou CPF..." 
+          <input
+            value={searchTerm}
+            placeholder="Buscar por nome ou CPF..."
             className="flex-1 md:w-56 bg-white border border-slate-200 rounded-2xl px-4 py-3 font-bold text-xs outline-none focus:ring-2 ring-indigo-100"
             onChange={(e) => setSearchTerm(e.target.value)}
           />
-          <button 
-            onClick={() => setShowTop100Modal(true)} 
+          <button
+            onClick={() => setShowTop100Modal(true)}
             className="bg-amber-500 text-white px-5 py-3 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-lg hover:bg-amber-600 transition-all"
           >
             <Award size={18}/> Top 100
           </button>
-          <button 
-            onClick={() => handleOpenModal(null)} 
+          <button
+            onClick={() => handleOpenModal(null)}
             className="bg-emerald-600 text-white px-5 py-3 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-lg hover:bg-emerald-700 transition-all"
           >
             <Plus size={18}/> Novo Cliente
@@ -252,24 +312,24 @@ const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify })
 
       <div className="flex flex-wrap items-center gap-3 bg-white p-4 rounded-[2rem] border border-slate-100 shadow-sm">
         <span className="text-[10px] font-black uppercase text-slate-400 ml-2">Filtrar Frequência:</span>
-        <button 
+        <button
           onClick={() => setFrequencyFilter('todos')}
           className={`px-4 py-2 rounded-xl text-xs font-black uppercase transition-all ${frequencyFilter === 'todos' ? 'bg-slate-900 text-white shadow-md' : 'bg-slate-50 text-slate-500 hover:bg-slate-100'}`}
         >
           Todos ({enrichedCustomers.length})
         </button>
-        <button 
+        <button
           onClick={() => setFrequencyFilter('frequente')}
           className={`px-4 py-2 rounded-xl text-xs font-black uppercase transition-all flex items-center gap-1.5 ${frequencyFilter === 'frequente' ? 'bg-emerald-600 text-white shadow-md shadow-emerald-100' : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'}`}
         >
           <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-          Mais Frequentes (1x+ Semana) ({enrichedCustomers.filter(c => c.isFrequent).length})
+          Mais Frequentes (1x+ Semana) ({frequentCount})
         </button>
-        <button 
+        <button
           onClick={() => setFrequencyFilter('regular')}
           className={`px-4 py-2 rounded-xl text-xs font-black uppercase transition-all ${frequencyFilter === 'regular' ? 'bg-slate-700 text-white shadow-md' : 'bg-slate-50 text-slate-600 hover:bg-slate-100'}`}
         >
-          Regulares / Poucas Visitas ({enrichedCustomers.filter(c => !c.isFrequent).length})
+          Regulares / Poucas Visitas ({enrichedCustomers.length - frequentCount})
         </button>
       </div>
 
@@ -286,9 +346,9 @@ const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify })
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-50">
-              {filteredCustomers.length > 0 ? filteredCustomers.map(c => {
-                const rowStyle = c.isFrequent 
-                  ? 'bg-emerald-50/60 hover:bg-emerald-100/50 border-l-4 border-emerald-500' 
+              {paginatedCustomers.length > 0 ? paginatedCustomers.map(c => {
+                const rowStyle = c.isFrequent
+                  ? 'bg-emerald-50/60 hover:bg-emerald-100/50 border-l-4 border-emerald-500'
                   : 'hover:bg-slate-50/50';
 
                 return (
@@ -331,13 +391,43 @@ const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify })
             </tbody>
           </table>
         </div>
+
+        {/* PAGINAÇÃO */}
+        {filteredCustomers.length > 0 && (
+          <div className="px-8 py-4 bg-slate-50/70 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3">
+            <p className="text-[11px] font-bold text-slate-500">
+              Exibindo {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filteredCustomers.length)} de {filteredCustomers.length} clientes
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-black text-slate-700 disabled:opacity-40 hover:bg-slate-100 flex items-center gap-1"
+              >
+                <ChevronLeft size={14} /> Anterior
+              </button>
+              <span className="text-xs font-black text-slate-700 px-2">
+                {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-black text-slate-700 disabled:opacity-40 hover:bg-slate-100 flex items-center gap-1"
+              >
+                Próxima <ChevronRight size={14} />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* MODAL TOP 100 CLIENTES CORRIGIDO (VISUAL ELEGANTE E ESPAÇADO) */}
+      {/* MODAL TOP 100 CLIENTES */}
       {showTop100Modal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-md z-50 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white w-full max-w-5xl rounded-[3rem] shadow-2xl animate-in zoom-in-95 my-auto max-h-[90vh] flex flex-col">
-            
+
             <div className="p-8 border-b border-slate-100 flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-slate-50/50 rounded-t-[3rem]">
               <div className="flex items-center gap-3">
                 <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center font-black">
@@ -350,14 +440,14 @@ const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify })
               </div>
               <button onClick={() => setShowTop100Modal(false)} className="font-black text-slate-400 hover:text-slate-700 bg-white px-5 py-2.5 rounded-2xl border border-slate-200 text-xs uppercase self-end md:self-auto shadow-sm">Fechar</button>
             </div>
-            
+
             <div className="px-8 py-4 bg-slate-100/70 border-b border-slate-200 flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-1.5 text-xs font-black text-slate-600 uppercase">
                 <Filter size={14} className="text-indigo-600"/> Filtrar Período:
               </div>
 
-              <select 
-                value={top100Year} 
+              <select
+                value={top100Year}
                 onChange={(e) => setTop100Year(e.target.value)}
                 className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-700 outline-none shadow-sm cursor-pointer"
               >
@@ -367,8 +457,8 @@ const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify })
                 ))}
               </select>
 
-              <select 
-                value={top100Month} 
+              <select
+                value={top100Month}
                 onChange={(e) => setTop100Month(e.target.value)}
                 className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-700 outline-none shadow-sm cursor-pointer"
               >
@@ -387,8 +477,8 @@ const ClientesPFView: React.FC<Props> = ({ customers, financials = [], notify })
                 <option value="12">Dezembro</option>
               </select>
 
-              <select 
-                value={top100Day} 
+              <select
+                value={top100Day}
                 onChange={(e) => setTop100Day(e.target.value)}
                 className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-700 outline-none shadow-sm cursor-pointer"
               >
