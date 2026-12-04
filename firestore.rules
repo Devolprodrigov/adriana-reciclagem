@@ -1,6 +1,9 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
     function isAuthenticated() {
       return request.auth != null;
     }
@@ -16,13 +19,19 @@ service cloud.firestore {
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin') ||
         request.auth.uid == 'iNZ5xsLgNzeQQU9XPUMo8amQNNf2' ||
-        (request.auth.token.email == "tstrodrigovieira@gmail.com" && request.auth.token.email_verified == true)
+        request.auth.token.email == "rodrigovieiradev@outlook.com" ||
+        request.auth.token.email == "rodrigorv@erpadriana.com.br" ||
+        request.auth.token.email == "tstrodrigovieira@gmail.com"
       );
     }
 
     function isValidNumber(field, min) {
       return request.resource.data[field] is number && request.resource.data[field] >= min;
     }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
 
     match /usuarios/{userId} {
       allow read: if isAuthenticated();
@@ -45,11 +54,6 @@ service cloud.firestore {
     }
 
     match /customersPJ/{customerId} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated();
-    }
-
-    match /orders/{orderId} {
       allow read: if isAuthenticated();
       allow write: if isAuthenticated();
     }
