@@ -3,9 +3,42 @@ import { History, AlertTriangle, TrendingUp, ArrowUpRight, ArrowDownLeft, Activi
 import { FinancialRecord, Product } from '../types';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 
+interface OrderItemLike {
+  productId?: string;
+  productName?: string;
+  name?: string;
+  material?: string;
+  quantity?: number;
+  qty?: number;
+  weight?: number;
+  price?: number;
+  unitPrice?: number;
+  total?: number;
+  subtotal?: number;
+}
+
+interface OrderLike {
+  id?: string;
+  date?: string;
+  createdAt?: any;
+  type?: string;
+  kind?: string;
+  status?: string;
+  total?: number;
+  totalValue?: number;
+  value?: number;
+  items?: OrderItemLike[];
+  products?: OrderItemLike[];
+  productName?: string;
+  material?: string;
+  quantity?: number;
+  weight?: number;
+}
+
 interface Props {
   financials: FinancialRecord[];
   products: Product[];
+  orders?: OrderLike[];
 }
 
 const MONTHS_LIST = [
@@ -25,6 +58,23 @@ const MONTHS_LIST = [
 
 const formatCurrency = (val: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
 
+const normalizeDateStr = (rawDate: any): string => {
+  if (!rawDate) return '';
+  if (typeof rawDate === 'string') {
+    if (/^\d{4}-\d{2}-\d{2}/.test(rawDate)) return rawDate.slice(0, 10);
+    const parsed = new Date(rawDate);
+    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
+    return rawDate;
+  }
+  if (typeof rawDate?.toDate === 'function') {
+    return rawDate.toDate().toISOString().slice(0, 10);
+  }
+  if (rawDate instanceof Date && !Number.isNaN(rawDate.getTime())) {
+    return rawDate.toISOString().slice(0, 10);
+  }
+  return '';
+};
+
 const StatBox = ({ title, value, sub, color, icon: Icon }: any) => (
   <div className="bg-white p-6 rounded-[2rem] border border-slate-100 shadow-sm hover:shadow-md transition-shadow group">
     <div className="flex justify-between items-start mb-4">
@@ -38,14 +88,14 @@ const StatBox = ({ title, value, sub, color, icon: Icon }: any) => (
   </div>
 );
 
-const DashboardView: React.FC<Props> = ({ financials, products }) => {
+const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) => {
   const [selectedFilter, setSelectedFilter] = useState<'mes_atual' | 'mes_anterior' | 'todos'>('todos');
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
   const [selectedMonths, setSelectedMonths] = useState<string[]>([]);
   const [isPeriodPanelOpen, setIsPeriodPanelOpen] = useState<boolean>(false);
 
-  const [materialViewMode, setMaterialViewMode] = useState<'top15' | 'bottom15'>('top15');
+  const [materialViewMode, setMaterialViewMode] = useState<'top10' | 'bottom10'>('top10');
   const [financialMetricMode, setFinancialMetricMode] = useState<'ambos' | 'receita' | 'despesa'>('ambos');
   const [orderMetricMode, setOrderMetricMode] = useState<'ambos' | 'vendas' | 'compras'>('ambos');
 
@@ -69,34 +119,50 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
     setSelectedMonths([]);
   };
 
-  const filteredFinancials = useMemo(() => {
+  const matchesActivePeriod = useMemo(() => {
     const now = new Date();
     const currentYearMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
     const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
     const prevYearMonth = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
 
-    return financials.filter(f => {
-      if (!f.date) return false;
+    return (dateStr: string) => {
+      if (!dateStr) return false;
 
-      // Quando o usuário define intervalo de datas e/ou meses (1 a 12), aplica ambos em conjunto
       if (isCustomFilterActive) {
-        if (startDate && f.date < startDate) return false;
-        if (endDate && f.date > endDate) return false;
+        if (startDate && dateStr < startDate) return false;
+        if (endDate && dateStr > endDate) return false;
 
         if (hasSelectedMonths) {
-          const parts = f.date.split('-');
+          const parts = dateStr.split('-');
           const monthPart = parts[1];
           if (!monthPart || !selectedMonths.includes(monthPart)) return false;
         }
         return true;
       }
 
-      if (selectedFilter === 'mes_atual') return f.date.startsWith(currentYearMonth);
-      if (selectedFilter === 'mes_anterior') return f.date.startsWith(prevYearMonth);
+      if (selectedFilter === 'mes_atual') return dateStr.startsWith(currentYearMonth);
+      if (selectedFilter === 'mes_anterior') return dateStr.startsWith(prevYearMonth);
       return true;
+    };
+  }, [selectedFilter, isCustomFilterActive, startDate, endDate, hasSelectedMonths, selectedMonths]);
+
+  const filteredFinancials = useMemo(() => {
+    return financials.filter(f => {
+      const d = normalizeDateStr(f.date);
+      return matchesActivePeriod(d);
     });
-  }, [financials, selectedFilter, isCustomFilterActive, startDate, endDate, hasSelectedMonths, selectedMonths]);
+  }, [financials, matchesActivePeriod]);
+
+  const filteredOrders = useMemo(() => {
+    return orders.filter(o => {
+      const statusLower = String(o.status || '').toLowerCase();
+      if (statusLower.includes('cancel')) return false;
+      const d = normalizeDateStr(o.date || o.createdAt);
+      if (!d) return !isCustomFilterActive && selectedFilter === 'todos';
+      return matchesActivePeriod(d);
+    });
+  }, [orders, matchesActivePeriod, isCustomFilterActive, selectedFilter]);
 
   const stats = useMemo(() => {
     const revenue = filteredFinancials
@@ -133,11 +199,12 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
     const currentYear = new Date().getFullYear().toString();
 
     financials.forEach(f => {
-      if (!f.date) return;
-      if (startDate && f.date < startDate) return;
-      if (endDate && f.date > endDate) return;
+      const dateStr = normalizeDateStr(f.date);
+      if (!dateStr) return;
+      if (startDate && dateStr < startDate) return;
+      if (endDate && dateStr > endDate) return;
 
-      const [year, month] = f.date.split('-');
+      const [year, month] = dateStr.split('-');
       const monthMatches = !hasSelectedMonths || selectedMonths.includes(month);
 
       if (year === currentYear && monthsMap[month] && monthMatches) {
@@ -151,11 +218,10 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
       }
     });
 
-    const allMonths = Object.values(monthsMap);
     if (hasSelectedMonths) {
       return MONTHS_LIST.filter(m => selectedMonths.includes(m.key)).map(m => monthsMap[m.key]);
     }
-    return allMonths;
+    return Object.values(monthsMap);
   }, [financials, startDate, endDate, hasSelectedMonths, selectedMonths]);
 
   // Gráfico 2: Pedidos de Compra vs Venda Mês a Mês (Ano Atual)
@@ -178,11 +244,12 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
     const currentYear = new Date().getFullYear().toString();
 
     financials.forEach(f => {
-      if (!f.date) return;
-      if (startDate && f.date < startDate) return;
-      if (endDate && f.date > endDate) return;
+      const dateStr = normalizeDateStr(f.date);
+      if (!dateStr) return;
+      if (startDate && dateStr < startDate) return;
+      if (endDate && dateStr > endDate) return;
 
-      const [year, month] = f.date.split('-');
+      const [year, month] = dateStr.split('-');
       const monthMatches = !hasSelectedMonths || selectedMonths.includes(month);
 
       if (year === currentYear && monthsMap[month] && monthMatches) {
@@ -198,50 +265,197 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
       }
     });
 
-    const allMonths = Object.values(monthsMap);
     if (hasSelectedMonths) {
       return MONTHS_LIST.filter(m => selectedMonths.includes(m.key)).map(m => monthsMap[m.key]);
     }
-    return allMonths;
+    return Object.values(monthsMap);
   }, [financials, startDate, endDate, hasSelectedMonths, selectedMonths]);
 
-  // Ranking Exclusivo de Materiais
+  // Ranking Top 10 de Materiais Mais Vendidos e Maior Retorno Financeiro
   const materialRankingData = useMemo(() => {
-    const productMap: { [key: string]: { name: string; fullName: string; totalValor: number } } = {};
+    interface MaterialMetric {
+      name: string;
+      fullName: string;
+      unidadesVendidas: number;
+      receitaVendas: number;
+      custoCompras: number;
+      retornoFinanceiro: number;
+      qtdPedidosVenda: number;
+    }
 
-    products.forEach(p => {
-      const prodName = p.name ? p.name.trim() : 'Material sem nome';
-      const cleanName = prodName.length > 25 ? prodName.substring(0, 22) + '...' : prodName;
-      if (!productMap[prodName]) {
-        productMap[prodName] = { name: cleanName, fullName: prodName, totalValor: Number(p.stock) || 0 };
+    const materialMap = new Map<string, MaterialMetric>();
+
+    const getOrCreateMaterial = (rawName: string): MaterialMetric => {
+      const cleanFull = rawName.trim().replace(/\s+/g, ' ');
+      const key = cleanFull.toLowerCase();
+      if (!materialMap.has(key)) {
+        const shortName = cleanFull.length > 26 ? `${cleanFull.slice(0, 23)}...` : cleanFull;
+        materialMap.set(key, {
+          name: shortName,
+          fullName: cleanFull,
+          unidadesVendidas: 0,
+          receitaVendas: 0,
+          custoCompras: 0,
+          retornoFinanceiro: 0,
+          qtdPedidosVenda: 0,
+        });
+      }
+      return materialMap.get(key)!;
+    };
+
+    const matchRegisteredProductName = (text: string): string | null => {
+      const upperText = text.toUpperCase();
+      let bestMatch: string | null = null;
+      let bestLength = 0;
+
+      for (const p of products) {
+        const pName = (p.name || '').trim();
+        if (!pName) continue;
+        const pUpper = pName.toUpperCase();
+        if (upperText.includes(pUpper) && pUpper.length > bestLength) {
+          bestMatch = pName;
+          bestLength = pUpper.length;
+        }
+      }
+      return bestMatch;
+    };
+
+    // 1. Agrega vendas e quantidades vindas dos pedidos (orders)
+    filteredOrders.forEach(order => {
+      const orderType = String(order.type || order.kind || '').toLowerCase();
+      const isPurchaseOrder = orderType.includes('compra') || orderType.includes('entrada');
+      if (isPurchaseOrder) return;
+
+      const rawItems = Array.isArray(order.items)
+        ? order.items
+        : Array.isArray(order.products)
+        ? order.products
+        : [];
+
+      if (rawItems.length > 0) {
+        rawItems.forEach(item => {
+          const itemLabel =
+            item.productName ||
+            item.name ||
+            item.material ||
+            matchRegisteredProductName(JSON.stringify(item)) ||
+            '';
+          if (!itemLabel) return;
+
+          const matchedName = matchRegisteredProductName(itemLabel) || itemLabel;
+          const entry = getOrCreateMaterial(matchedName);
+
+          const qty = Number(item.quantity ?? item.qty ?? item.weight ?? 0) || 0;
+          const unitVal = Number(item.price ?? item.unitPrice ?? 0) || 0;
+          const lineTotal =
+            Number(item.total ?? item.subtotal ?? 0) || (qty > 0 && unitVal > 0 ? qty * unitVal : 0);
+
+          entry.unidadesVendidas += qty > 0 ? qty : 1;
+          entry.receitaVendas += lineTotal;
+          entry.qtdPedidosVenda += 1;
+        });
+      } else {
+        const directLabel =
+          order.productName ||
+          order.material ||
+          matchRegisteredProductName(JSON.stringify(order)) ||
+          '';
+        if (directLabel) {
+          const matchedName = matchRegisteredProductName(directLabel) || directLabel;
+          const entry = getOrCreateMaterial(matchedName);
+          const qty = Number(order.quantity ?? order.weight ?? 0) || 0;
+          const orderTotal = Number(order.total ?? order.totalValue ?? order.value ?? 0) || 0;
+
+          entry.unidadesVendidas += qty > 0 ? qty : 1;
+          entry.receitaVendas += orderTotal;
+          entry.qtdPedidosVenda += 1;
+        }
       }
     });
 
+    // 2. Agrega receitas de vendas e custos/compras dos lançamentos financeiros (financials)
     filteredFinancials.forEach(f => {
-      const desc = (f.description || '').toUpperCase();
-      const cat = (f.category || '').toUpperCase();
-      const val = Number(f.value) || 0;
+      const desc = (f.description || '').trim();
+      const cat = (f.category || '').trim();
+      const combinedText = `${desc} ${cat}`;
+      const matchedName = matchRegisteredProductName(combinedText);
+      if (!matchedName) return;
 
-      products.forEach(p => {
-        const pName = p.name ? p.name.trim() : '';
-        const pNameUpper = pName.toUpperCase();
-        if (pName && (desc.includes(pNameUpper) || cat.includes(pNameUpper))) {
-          if (productMap[pName]) {
-            productMap[pName].totalValor += val;
-          }
+      const entry = getOrCreateMaterial(matchedName);
+      const val = Number(f.value) || 0;
+      const typeLower = String(f.type || '').toLowerCase();
+      const upperCombined = combinedText.toUpperCase();
+
+      const isSaleRevenue =
+        typeLower === 'receita' ||
+        typeLower === 'entrada' ||
+        upperCombined.includes('VENDA') ||
+        upperCombined.includes('FATURAMENTO');
+
+      const isExpenseCost =
+        typeLower === 'despesa' ||
+        typeLower === 'saida' ||
+        upperCombined.includes('COMPRA') ||
+        upperCombined.includes('CUSTO');
+
+      if (isSaleRevenue) {
+        entry.receitaVendas += val;
+        if (entry.qtdPedidosVenda === 0) {
+          entry.unidadesVendidas += 1;
         }
-      });
+        entry.qtdPedidosVenda += 1;
+      } else if (isExpenseCost) {
+        entry.custoCompras += val;
+      }
     });
 
-    const list = Object.values(productMap);
-    list.sort((a, b) => b.totalValor - a.totalValor);
+    // 3. Garante que produtos cadastrados apareçam caso haja histórico mínimo, priorizando os vendidos
+    products.forEach(p => {
+      const pName = (p.name || '').trim();
+      if (!pName) return;
+      getOrCreateMaterial(pName);
+    });
 
-    if (materialViewMode === 'top15') {
-      return list.slice(0, 15);
-    } else {
-      return [...list].reverse().slice(0, 15);
+    const list = Array.from(materialMap.values()).map(item => {
+      // Se houver receita de venda e custo associado, calcula retorno líquido; caso contrário, usa receita de vendas
+      const retornoFinanceiro =
+        item.custoCompras > 0 && item.receitaVendas > 0
+          ? item.receitaVendas - item.custoCompras
+          : item.receitaVendas;
+
+      return {
+        ...item,
+        retornoFinanceiro,
+      };
+    });
+
+    const soldOnly = list.filter(m => m.qtdPedidosVenda > 0 || m.receitaVendas > 0);
+    const baseList = soldOnly.length > 0 ? soldOnly : list;
+
+    // Ordena por volume de vendas (unidades/pesos vendidos e frequência) e retorno financeiro
+    const sortedMostSold = [...baseList].sort((a, b) => {
+      if (b.unidadesVendidas !== a.unidadesVendidas) {
+        return b.unidadesVendidas - a.unidadesVendidas;
+      }
+      if (b.retornoFinanceiro !== a.retornoFinanceiro) {
+        return b.retornoFinanceiro - a.retornoFinanceiro;
+      }
+      return b.qtdPedidosVenda - a.qtdPedidosVenda;
+    });
+
+    if (materialViewMode === 'top10') {
+      return sortedMostSold.slice(0, 10);
     }
-  }, [products, filteredFinancials, materialViewMode]);
+
+    const sortedLeastSold = [...baseList].sort((a, b) => {
+      if (a.unidadesVendidas !== b.unidadesVendidas) {
+        return a.unidadesVendidas - b.unidadesVendidas;
+      }
+      return a.retornoFinanceiro - b.retornoFinanceiro;
+    });
+
+    return sortedLeastSold.slice(0, 10);
+  }, [products, filteredOrders, filteredFinancials, materialViewMode]);
 
   const activeFilterSummary = useMemo(() => {
     const parts: string[] = [];
@@ -363,7 +577,6 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Datas */}
             <div className="lg:col-span-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100">
                 <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1.5">
@@ -389,7 +602,6 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
               </div>
             </div>
 
-            {/* Seleção simultânea de 1 a 12 meses */}
             <div className="lg:col-span-8 bg-slate-50 p-3.5 rounded-2xl border border-slate-100">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider">
@@ -524,32 +736,46 @@ const DashboardView: React.FC<Props> = ({ financials, products }) => {
 
       </div>
 
-      {/* GRÁFICO 3: RANKING EXCLUSIVO DE MATERIAIS */}
+      {/* GRÁFICO 3: TOP 10 MATERIAIS MAIS VENDIDOS E RETORNO FINANCEIRO */}
       <div className="bg-white rounded-[2.5rem] p-8 border border-slate-100 shadow-sm flex flex-col justify-between">
          <div>
            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 gap-3">
               <h3 className="font-black text-slate-800 flex items-center gap-2 uppercase text-sm tracking-tight">
-                <Package size={20} className="text-indigo-600"/> Ranking de Materiais (Produtos)
+                <Package size={20} className="text-indigo-600"/> Top 10 Materiais Mais Vendidos
               </h3>
 
               <div className="bg-slate-50 p-1 rounded-xl flex items-center gap-1 border border-slate-100">
-                <button onClick={() => setMaterialViewMode('top15')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase transition-all ${materialViewMode === 'top15' ? 'bg-indigo-600 text-white' : 'text-slate-500'}`}>Top 15 Mais</button>
-                <button onClick={() => setMaterialViewMode('bottom15')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase transition-all ${materialViewMode === 'bottom15' ? 'bg-indigo-600 text-white' : 'text-slate-500'}`}>Top 15 Menos</button>
+                <button onClick={() => setMaterialViewMode('top10')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase transition-all ${materialViewMode === 'top10' ? 'bg-indigo-600 text-white' : 'text-slate-500'}`}>Top 10 Mais</button>
+                <button onClick={() => setMaterialViewMode('bottom10')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase transition-all ${materialViewMode === 'bottom10' ? 'bg-indigo-600 text-white' : 'text-slate-500'}`}>Top 10 Menos</button>
               </div>
            </div>
            <p className="text-xs text-slate-400 font-bold mb-6 uppercase tracking-wider">
-             {materialViewMode === 'top15' ? 'Materiais com maior saída e volume financeiro' : 'Materiais com menor movimentação'}
+             {materialViewMode === 'top10'
+               ? 'Top 10 materiais realmente mais vendidos com maior retorno financeiro'
+               : 'Top 10 materiais com menor volume de venda e retorno financeiro'}
            </p>
          </div>
 
-         <div className="h-[550px] w-full">
+         <div className="h-[460px] w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={materialRankingData} layout="vertical" margin={{ top: 10, right: 30, left: 20, bottom: 10 }}>
                 <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
                 <XAxis type="number" axisLine={false} tickLine={false} tick={{fontSize: 11, fontWeight: 700, fill: '#94a3b8'}} tickFormatter={(val) => `R$ ${val / 1000}k`} />
                 <YAxis type="category" dataKey="name" width={200} axisLine={false} tickLine={false} tick={{fontSize: 11, fontWeight: 700, fill: '#475569'}} />
-                <Tooltip cursor={{fill: 'transparent'}} contentStyle={{borderRadius: '1rem', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)'}} formatter={(val: any, name: any, item: any) => [formatCurrency(Number(val)), item.payload.fullName]} />
-                <Bar dataKey="totalValor" name="Volume Financeiro (R$)" fill={materialViewMode === 'top15' ? '#4f46e5' : '#f59e0b'} radius={[0, 8, 8, 0]} barSize={20} />
+                <Tooltip
+                  cursor={{fill: 'transparent'}}
+                  contentStyle={{borderRadius: '1rem', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)'}}
+                  formatter={(val: any, _name: any, item: any) => {
+                    const payload = item?.payload;
+                    const vendidosLabel = `${Number(payload?.unidadesVendidas || 0).toLocaleString('pt-BR')} un/kg`;
+                    const pedidosLabel = `${Number(payload?.qtdPedidosVenda || 0)} reg.`;
+                    return [
+                      `${formatCurrency(Number(val))} (${vendidosLabel} • ${pedidosLabel})`,
+                      `Retorno Financeiro — ${payload?.fullName || ''}`,
+                    ];
+                  }}
+                />
+                <Bar dataKey="retornoFinanceiro" name="Retorno Financeiro (R$)" fill={materialViewMode === 'top10' ? '#4f46e5' : '#f59e0b'} radius={[0, 8, 8, 0]} barSize={22} />
               </BarChart>
             </ResponsiveContainer>
          </div>
