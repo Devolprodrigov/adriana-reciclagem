@@ -23,8 +23,14 @@ import NFView from './components/NFView';
 import MTRView from './components/MTRView';
 import AIInsightsView from './components/AIInsightsView';
 
+const ACTIVE_TAB_STORAGE_KEY = 'adriana_erp_active_tab';
+const OPERATOR_ALLOWED_TABS: ActiveTab[] = ['pf-clientes', 'pj-clientes', 'pedidos'];
+
 const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    const saved = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as ActiveTab | null;
+    return saved || 'dashboard';
+  });
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [user, setUser] = useState<FirebaseUser | null>(null);
@@ -44,6 +50,13 @@ const App: React.FC = () => {
   const [customersPJ, setCustomersPJ] = useState<CustomerPJ[]>([]);
   const [financials, setFinancials] = useState<FinancialRecord[]>([]);
   const [orders, setOrders] = useState<any[]>([]);
+
+  // Persiste a aba escolhida para manter mesmo após atualizar a página
+  useEffect(() => {
+    if (user) {
+      localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
+    }
+  }, [activeTab, user]);
 
   // Função para inicializar preventivamente os perfis no Firestore
   const inicializarUsuariosSistema = async () => {
@@ -86,6 +99,9 @@ const App: React.FC = () => {
         if (password === '123456') {
           setIsFirstLogin(true);
         }
+
+        const savedTab = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as ActiveTab | null;
+
         try {
           const userDocRef = doc(db, 'usuarios', u.uid);
           const userDocSnap = await getDoc(userDocRef);
@@ -93,40 +109,46 @@ const App: React.FC = () => {
             const userData = userDocSnap.data();
             const role = userData.role || 'operador';
             setUserRole(role);
+
             if (role === 'operador') {
-              setActiveTab('pedidos');
+              const validOperatorTab =
+                savedTab && OPERATOR_ALLOWED_TABS.includes(savedTab) ? savedTab : 'pedidos';
+              setActiveTab(validOperatorTab);
             } else {
-              setActiveTab('dashboard');
+              setActiveTab(savedTab || 'dashboard');
             }
+
             const nameIdentified = userData.nome || u.email?.split('@')[0] || 'Usuário';
             setUserName(nameIdentified);
           } else {
-            // Se for o UID da Maria Eduarda, força admin mesmo em caso de falha de leitura
             if (u.uid === 'iNZ5xsLgNzeQQU9XPUMo8amQNNf2') {
               setUserRole('admin');
               setUserName('MARIA EDUARDA');
-              setActiveTab('dashboard');
+              setActiveTab(savedTab || 'dashboard');
             } else {
               setUserRole('operador');
               setUserName(u.email?.split('@')[0]?.toUpperCase() || 'OPERADOR');
-              setActiveTab('pedidos');
+              const validOperatorTab =
+                savedTab && OPERATOR_ALLOWED_TABS.includes(savedTab) ? savedTab : 'pedidos';
+              setActiveTab(validOperatorTab);
             }
           }
         } catch (error) {
           if (u.uid === 'iNZ5xsLgNzeQQU9XPUMo8amQNNf2') {
             setUserRole('admin');
             setUserName('MARIA EDUARDA');
-            setActiveTab('dashboard');
+            setActiveTab(savedTab || 'dashboard');
           } else {
             setUserRole('operador');
             setUserName('OPERADOR');
-            setActiveTab('pedidos');
+            const validOperatorTab =
+              savedTab && OPERATOR_ALLOWED_TABS.includes(savedTab) ? savedTab : 'pedidos';
+            setActiveTab(validOperatorTab);
           }
         }
       } else {
         setUserRole(null);
         setUserName('Operador');
-        setActiveTab('dashboard');
         setIsFirstLogin(false);
       }
       setIsAuthReady(true);
@@ -213,6 +235,11 @@ const App: React.FC = () => {
     } catch (err) {
       alert("E-mail ou senha inválidos. Verifique as credenciais.");
     }
+  };
+
+  const handleLogout = async () => {
+    localStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+    await signOut(auth);
   };
 
   const notify = (msg: string) => {
@@ -316,7 +343,7 @@ const App: React.FC = () => {
             Acesso: <span className="text-indigo-600 font-black">{userName}</span>
           </span>
         </div>
-        <button onClick={() => signOut(auth)} className="p-8 border-t border-slate-100 flex items-center gap-2 text-slate-400 font-bold text-xs uppercase tracking-widest hover:text-rose-600 transition-colors">
+        <button onClick={handleLogout} className="p-8 border-t border-slate-100 flex items-center gap-2 text-slate-400 font-bold text-xs uppercase tracking-widest hover:text-rose-600 transition-colors">
           <LogOut size={18}/> Sair
         </button>
       </aside>
@@ -335,7 +362,7 @@ const App: React.FC = () => {
             {activeTab === 'produtos' && userRole === 'admin' && <ProdutosView products={products} notify={notify} />}
             {activeTab === 'estoque' && userRole === 'admin' && <EstoqueView products={products} notify={notify} />}
             {activeTab === 'pf-clientes' && <ClientesPFView customers={customersPF} financials={financials} notify={notify} />}
-            {activeTab === 'pj-clientes' && <ClientesPJView customers={customersPJ} notify={notify} />}
+            {activeTab === 'pj-clientes' && <ClientesPJView customers={customersPJ} financials={financials} notify={notify} />}
             {activeTab === 'pedidos' && (
               <OrdersView
                 products={products}
