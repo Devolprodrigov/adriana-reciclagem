@@ -1,9 +1,6 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // ===============================================================
-    // Helper Functions
-    // ===============================================================
     function isAuthenticated() {
       return request.auth != null;
     }
@@ -13,24 +10,24 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isAuthenticated() && 
-        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
-         (request.auth.token.email == "tstrodrigovieira@gmail.com" && request.auth.token.email_verified == true));
-    }
-
-    function isValidString(field, min, max) {
-      return request.resource.data[field] is string && 
-             request.resource.data[field].size() >= min && 
-             request.resource.data[field].size() <= max;
+      return isAuthenticated() && (
+        (exists(/databases/$(database)/documents/usuarios/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.role == 'admin') ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin') ||
+        request.auth.uid == 'iNZ5xsLgNzeQQU9XPUMo8amQNNf2' ||
+        (request.auth.token.email == "tstrodrigovieira@gmail.com" && request.auth.token.email_verified == true)
+      );
     }
 
     function isValidNumber(field, min) {
       return request.resource.data[field] is number && request.resource.data[field] >= min;
     }
 
-    // ===============================================================
-    // Rules
-    // ===============================================================
+    match /usuarios/{userId} {
+      allow read: if isAuthenticated();
+      allow write: if isOwner(userId) || isAdmin();
+    }
 
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
@@ -39,7 +36,7 @@ service cloud.firestore {
 
     match /products/{productId} {
       allow read: if isAuthenticated();
-      allow write: if isAdmin();
+      allow write: if isAuthenticated();
     }
 
     match /customersPF/{customerId} {
@@ -52,9 +49,14 @@ service cloud.firestore {
       allow write: if isAuthenticated();
     }
 
+    match /orders/{orderId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
     match /financials/{recordId} {
       allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && 
+      allow create: if isAuthenticated() &&
                     request.resource.data.type in ['receita', 'despesa'] &&
                     isValidNumber('value', 0);
       allow update, delete: if isAdmin();
