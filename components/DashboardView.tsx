@@ -5,16 +5,21 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContaine
 
 interface OrderItemLike {
   productId?: string;
+  productCode?: string;
+  code?: string;
   productName?: string;
   name?: string;
   material?: string;
+  description?: string;
   quantity?: number;
   qty?: number;
   weight?: number;
+  peso?: number;
   price?: number;
   unitPrice?: number;
   total?: number;
   subtotal?: number;
+  value?: number;
 }
 
 interface OrderLike {
@@ -23,16 +28,22 @@ interface OrderLike {
   createdAt?: any;
   type?: string;
   kind?: string;
+  operation?: string;
   status?: string;
   total?: number;
   totalValue?: number;
   value?: number;
   items?: OrderItemLike[];
   products?: OrderItemLike[];
+  orderItems?: OrderItemLike[];
+  productId?: string;
+  productCode?: string;
+  code?: string;
   productName?: string;
   material?: string;
   quantity?: number;
   weight?: number;
+  peso?: number;
 }
 
 interface Props {
@@ -56,12 +67,48 @@ const MONTHS_LIST = [
   { key: '12', label: 'Dez' },
 ];
 
-const formatCurrency = (val: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
+const STOP_WORDS = new Set(['DE', 'DA', 'DO', 'DAS', 'DOS', 'E', 'EM', 'COM', 'SEM', 'PARA', 'POR', 'KG', 'UN', 'TIPO', 'RECICLAGEM']);
+
+const normalizeText = (text: string): string =>
+  (text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const getSignificantTokens = (text: string): string[] =>
+  normalizeText(text)
+    .split(' ')
+    .filter(token => token.length >= 2 && !STOP_WORDS.has(token));
+
+// Agrupa variações do mesmo material (ex: Perfil Natural/Colorido/Reciclagem -> Perfil de Alumínio)
+const getMaterialFamilyName = (rawName: string): string => {
+  const norm = normalizeText(rawName);
+  if (norm.includes('PERFIL')) return 'Perfil de Alumínio (Geral)';
+  if (norm.includes('COBRE MEL')) return 'Cobre Mel (Geral)';
+  if (norm.includes('COBRE MISTO')) return 'Cobre Misto (Geral)';
+  if (norm.includes('PAPELAO')) return 'Papelão (Geral)';
+  if (norm.includes('LATINHA')) return 'Latinha (Geral)';
+  if (norm.includes('PANELA')) return 'Panela de Alumínio (Geral)';
+  if (norm.includes('RADIADOR')) return 'Radiador (Geral)';
+  if (norm.includes('MOTOR DE GELADEIRA')) return 'Motor de Geladeira (Geral)';
+  if (norm.includes('ANTIMONIO')) return 'Antimônio (Geral)';
+  return rawName.trim();
+};
+
+const formatCurrency = (val: number) =>
+  new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
 
 const normalizeDateStr = (rawDate: any): string => {
   if (!rawDate) return '';
   if (typeof rawDate === 'string') {
     if (/^\d{4}-\d{2}-\d{2}/.test(rawDate)) return rawDate.slice(0, 10);
+    if (/^\d{2}\/\d{2}\/\d{4}/.test(rawDate)) {
+      const [d, m, y] = rawDate.slice(0, 10).split('/');
+      return `${y}-${m}-${d}`;
+    }
     const parsed = new Date(rawDate);
     if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
     return rawDate;
@@ -96,6 +143,7 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
   const [isPeriodPanelOpen, setIsPeriodPanelOpen] = useState<boolean>(false);
 
   const [materialViewMode, setMaterialViewMode] = useState<'top10' | 'bottom10'>('top10');
+  const [materialGroupMode, setMaterialGroupMode] = useState<'familia' | 'item'>('familia');
   const [financialMetricMode, setFinancialMetricMode] = useState<'ambos' | 'receita' | 'despesa'>('ambos');
   const [orderMetricMode, setOrderMetricMode] = useState<'ambos' | 'vendas' | 'compras'>('ambos');
 
@@ -253,7 +301,7 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
       const monthMatches = !hasSelectedMonths || selectedMonths.includes(month);
 
       if (year === currentYear && monthsMap[month] && monthMatches) {
-        const desc = (f.description || '').toUpperCase();
+        const desc = normalizeText(f.description || '');
         const type = (f.type || '').toLowerCase();
         const val = Number(f.value) || 0;
 
@@ -284,15 +332,40 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
     }
 
     const materialMap = new Map<string, MaterialMetric>();
+    const productByIdOrCode = new Map<string, Product>();
 
-    const getOrCreateMaterial = (rawName: string): MaterialMetric => {
-      const cleanFull = rawName.trim().replace(/\s+/g, ' ');
-      const key = cleanFull.toLowerCase();
-      if (!materialMap.has(key)) {
-        const shortName = cleanFull.length > 26 ? `${cleanFull.slice(0, 23)}...` : cleanFull;
-        materialMap.set(key, {
+    const indexedProducts = products
+      .filter(p => p.name && p.name.trim())
+      .map(p => {
+        const cleanName = p.name.trim().replace(/\s+/g, ' ');
+        if (p.id) productByIdOrCode.set(String(p.id).trim(), p);
+        const anyProd = p as any;
+        if (anyProd.code) productByIdOrCode.set(String(anyProd.code).trim(), p);
+        if (anyProd.codigo) productByIdOrCode.set(String(anyProd.codigo).trim(), p);
+
+        return {
+          product: p,
+          name: cleanName,
+          normalized: normalizeText(cleanName),
+          tokens: getSignificantTokens(cleanName),
+        };
+      });
+
+    const getBucketName = (rawProductName: string): string => {
+      if (materialGroupMode === 'familia') {
+        return getMaterialFamilyName(rawProductName);
+      }
+      return rawProductName.trim().replace(/\s+/g, ' ');
+    };
+
+    const getOrCreateMaterial = (rawProductName: string): MaterialMetric => {
+      const bucketFull = getBucketName(rawProductName);
+      const normKey = normalizeText(bucketFull);
+      if (!materialMap.has(normKey)) {
+        const shortName = bucketFull.length > 26 ? `${bucketFull.slice(0, 23)}...` : bucketFull;
+        materialMap.set(normKey, {
           name: shortName,
-          fullName: cleanFull,
+          fullName: bucketFull,
           unidadesVendidas: 0,
           receitaVendas: 0,
           custoCompras: 0,
@@ -300,70 +373,106 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
           qtdPedidosVenda: 0,
         });
       }
-      return materialMap.get(key)!;
+      return materialMap.get(normKey)!;
     };
 
-    const matchRegisteredProductName = (text: string): string | null => {
-      const upperText = text.toUpperCase();
-      let bestMatch: string | null = null;
-      let bestLength = 0;
+    const resolveProduct = (text: string, idOrCode?: string): Product | null => {
+      if (idOrCode && productByIdOrCode.has(String(idOrCode).trim())) {
+        return productByIdOrCode.get(String(idOrCode).trim())!;
+      }
 
-      for (const p of products) {
-        const pName = (p.name || '').trim();
-        if (!pName) continue;
-        const pUpper = pName.toUpperCase();
-        if (upperText.includes(pUpper) && pUpper.length > bestLength) {
-          bestMatch = pName;
-          bestLength = pUpper.length;
+      const normText = normalizeText(text);
+      if (!normText) return null;
+
+      // Tratamento especial para variações de Perfil (ex.: "Perfil de Alumínio", "Perfil", "Perfil Natural", "Perfil Colorido")
+      if (normText.includes('PERFIL')) {
+        if (normText.includes('COLORIDO')) {
+          return indexedProducts.find(p => p.normalized.includes('PERFIL COLORIDO'))?.product || null;
+        }
+        return (
+          indexedProducts.find(p => p.normalized.includes('PERFIL NATURAL'))?.product ||
+          indexedProducts.find(p => p.normalized.includes('PERFIL'))?.product ||
+          null
+        );
+      }
+
+      const textTokens = new Set(getSignificantTokens(text));
+      let bestProd: Product | null = null;
+      let bestScore = 0;
+
+      for (const prod of indexedProducts) {
+        if (!prod.normalized) continue;
+
+        if (normText.includes(prod.normalized)) {
+          const score = 100 + prod.normalized.length;
+          if (score > bestScore) {
+            bestScore = score;
+            bestProd = prod.product;
+          }
+          continue;
+        }
+
+        if (prod.tokens.length >= 2) {
+          const allTokensPresent = prod.tokens.every(t => textTokens.has(t));
+          if (allTokensPresent) {
+            const score = 60 + prod.tokens.join('').length;
+            if (score > bestScore) {
+              bestScore = score;
+              bestProd = prod.product;
+            }
+          }
         }
       }
-      return bestMatch;
+
+      return bestProd;
     };
 
-    // 1. Agrega vendas e quantidades vindas dos pedidos (orders)
+    // 1. Agrega vendas vindas de `orders`
     filteredOrders.forEach(order => {
-      const orderType = String(order.type || order.kind || '').toLowerCase();
-      const isPurchaseOrder = orderType.includes('compra') || orderType.includes('entrada');
+      const orderType = normalizeText(String(order.type || order.kind || order.operation || ''));
+      const isPurchaseOrder = orderType.includes('COMPRA') || orderType.includes('ENTRADA');
       if (isPurchaseOrder) return;
 
       const rawItems = Array.isArray(order.items)
         ? order.items
         : Array.isArray(order.products)
         ? order.products
+        : Array.isArray(order.orderItems)
+        ? order.orderItems
         : [];
 
       if (rawItems.length > 0) {
         rawItems.forEach(item => {
-          const itemLabel =
+          const rawLabel =
             item.productName ||
             item.name ||
             item.material ||
-            matchRegisteredProductName(JSON.stringify(item)) ||
+            item.description ||
             '';
-          if (!itemLabel) return;
+          const matchedProd = resolveProduct(rawLabel, item.productId || item.productCode || item.code);
+          const resolvedName = matchedProd?.name || rawLabel.trim();
+          if (!resolvedName) return;
 
-          const matchedName = matchRegisteredProductName(itemLabel) || itemLabel;
-          const entry = getOrCreateMaterial(matchedName);
-
-          const qty = Number(item.quantity ?? item.qty ?? item.weight ?? 0) || 0;
-          const unitVal = Number(item.price ?? item.unitPrice ?? 0) || 0;
+          const entry = getOrCreateMaterial(resolvedName);
+          const qty = Number(item.quantity ?? item.qty ?? item.weight ?? item.peso ?? 0) || 0;
+          const anyProd = matchedProd as any;
+          const catalogSellPrice = Number(anyProd?.sellPrice ?? anyProd?.salePrice ?? anyProd?.price ?? anyProd?.costPrice ?? 0) || 0;
+          const unitVal = Number(item.price ?? item.unitPrice ?? catalogSellPrice) || 0;
           const lineTotal =
-            Number(item.total ?? item.subtotal ?? 0) || (qty > 0 && unitVal > 0 ? qty * unitVal : 0);
+            Number(item.total ?? item.subtotal ?? item.value ?? 0) ||
+            (qty > 0 && unitVal > 0 ? qty * unitVal : 0);
 
           entry.unidadesVendidas += qty > 0 ? qty : 1;
           entry.receitaVendas += lineTotal;
           entry.qtdPedidosVenda += 1;
         });
       } else {
-        const directLabel =
-          order.productName ||
-          order.material ||
-          matchRegisteredProductName(JSON.stringify(order)) ||
-          '';
-        if (directLabel) {
-          const matchedName = matchRegisteredProductName(directLabel) || directLabel;
-          const entry = getOrCreateMaterial(matchedName);
-          const qty = Number(order.quantity ?? order.weight ?? 0) || 0;
+        const directLabel = order.productName || order.material || '';
+        const matchedProd = resolveProduct(directLabel, order.productId || order.productCode || order.code);
+        const resolvedName = matchedProd?.name || directLabel.trim();
+        if (resolvedName) {
+          const entry = getOrCreateMaterial(resolvedName);
+          const qty = Number(order.quantity ?? order.weight ?? order.peso ?? 0) || 0;
           const orderTotal = Number(order.total ?? order.totalValue ?? order.value ?? 0) || 0;
 
           entry.unidadesVendidas += qty > 0 ? qty : 1;
@@ -373,53 +482,64 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
       }
     });
 
-    // 2. Agrega receitas de vendas e custos/compras dos lançamentos financeiros (financials)
+    // 2. Agrega receitas de vendas e custos vindos de `financials`
     filteredFinancials.forEach(f => {
       const desc = (f.description || '').trim();
       const cat = (f.category || '').trim();
       const combinedText = `${desc} ${cat}`;
-      const matchedName = matchRegisteredProductName(combinedText);
-      if (!matchedName) return;
+      const matchedProd = resolveProduct(combinedText);
+      const normCombined = normalizeText(combinedText);
 
-      const entry = getOrCreateMaterial(matchedName);
+      // Se a descrição mencionar "PERFIL DE ALUMINIO" mesmo sem bater em um único item, garante entrada na família Perfil
+      const fallbackName = !matchedProd && normCombined.includes('PERFIL') ? 'Perfil Natural limpo' : null;
+      const resolvedName = matchedProd?.name || fallbackName;
+      if (!resolvedName) return;
+
+      const entry = getOrCreateMaterial(resolvedName);
       const val = Number(f.value) || 0;
-      const typeLower = String(f.type || '').toLowerCase();
-      const upperCombined = combinedText.toUpperCase();
+      const typeNorm = normalizeText(String(f.type || ''));
+
+      const qtyMatch = normCombined.match(/(\d+(?:[.,]\d+)?)\s*(KG|QUILOS?|UN|UNIDADES?|TON)\b/);
+      const parsedQty = qtyMatch ? Number(qtyMatch[1].replace(',', '.')) || 0 : 0;
 
       const isSaleRevenue =
-        typeLower === 'receita' ||
-        typeLower === 'entrada' ||
-        upperCombined.includes('VENDA') ||
-        upperCombined.includes('FATURAMENTO');
+        typeNorm === 'RECEITA' ||
+        typeNorm === 'ENTRADA' ||
+        normCombined.includes('VENDA') ||
+        normCombined.includes('FATURAMENTO');
 
       const isExpenseCost =
-        typeLower === 'despesa' ||
-        typeLower === 'saida' ||
-        upperCombined.includes('COMPRA') ||
-        upperCombined.includes('CUSTO');
+        typeNorm === 'DESPESA' ||
+        typeNorm === 'SAIDA' ||
+        normCombined.includes('COMPRA') ||
+        normCombined.includes('CUSTO');
 
       if (isSaleRevenue) {
         entry.receitaVendas += val;
-        if (entry.qtdPedidosVenda === 0) {
-          entry.unidadesVendidas += 1;
-        }
+        entry.unidadesVendidas += parsedQty > 0 ? parsedQty : 1;
         entry.qtdPedidosVenda += 1;
       } else if (isExpenseCost) {
         entry.custoCompras += val;
       }
     });
 
-    // 3. Garante que produtos cadastrados apareçam caso haja histórico mínimo, priorizando os vendidos
-    products.forEach(p => {
-      const pName = (p.name || '').trim();
-      if (!pName) return;
-      getOrCreateMaterial(pName);
-    });
+    // 3. Fallback caso não haja vendas vinculadas por nome no financeiro/orders: estima giro pelos produtos movimentados
+    const hasAnyRealSales = Array.from(materialMap.values()).some(m => m.receitaVendas > 0);
+    if (!hasAnyRealSales) {
+      products.forEach(p => {
+        if (!p.name || !p.name.trim()) return;
+        const anyProd = p as any;
+        const stockQty = Math.abs(Number(p.stock ?? anyProd.quantity ?? 0)) || 0;
+        const unitPrice = Number(anyProd.sellPrice ?? anyProd.salePrice ?? anyProd.price ?? anyProd.costPrice ?? 0) || 0;
+        const entry = getOrCreateMaterial(p.name);
+        entry.unidadesVendidas += stockQty;
+        entry.receitaVendas += stockQty * unitPrice;
+      });
+    }
 
     const list = Array.from(materialMap.values()).map(item => {
-      // Se houver receita de venda e custo associado, calcula retorno líquido; caso contrário, usa receita de vendas
       const retornoFinanceiro =
-        item.custoCompras > 0 && item.receitaVendas > 0
+        item.custoCompras > 0 && item.receitaVendas > item.custoCompras
           ? item.receitaVendas - item.custoCompras
           : item.receitaVendas;
 
@@ -429,16 +549,15 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
       };
     });
 
-    const soldOnly = list.filter(m => m.qtdPedidosVenda > 0 || m.receitaVendas > 0);
+    const soldOnly = list.filter(m => m.retornoFinanceiro > 0 || m.qtdPedidosVenda > 0);
     const baseList = soldOnly.length > 0 ? soldOnly : list;
 
-    // Ordena por volume de vendas (unidades/pesos vendidos e frequência) e retorno financeiro
     const sortedMostSold = [...baseList].sort((a, b) => {
-      if (b.unidadesVendidas !== a.unidadesVendidas) {
-        return b.unidadesVendidas - a.unidadesVendidas;
-      }
       if (b.retornoFinanceiro !== a.retornoFinanceiro) {
         return b.retornoFinanceiro - a.retornoFinanceiro;
+      }
+      if (b.unidadesVendidas !== a.unidadesVendidas) {
+        return b.unidadesVendidas - a.unidadesVendidas;
       }
       return b.qtdPedidosVenda - a.qtdPedidosVenda;
     });
@@ -448,14 +567,14 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
     }
 
     const sortedLeastSold = [...baseList].sort((a, b) => {
-      if (a.unidadesVendidas !== b.unidadesVendidas) {
-        return a.unidadesVendidas - b.unidadesVendidas;
+      if (a.retornoFinanceiro !== b.retornoFinanceiro) {
+        return a.retornoFinanceiro - b.retornoFinanceiro;
       }
-      return a.retornoFinanceiro - b.retornoFinanceiro;
+      return a.unidadesVendidas - b.unidadesVendidas;
     });
 
     return sortedLeastSold.slice(0, 10);
-  }, [products, filteredOrders, filteredFinancials, materialViewMode]);
+  }, [products, filteredOrders, filteredFinancials, materialViewMode, materialGroupMode]);
 
   const activeFilterSummary = useMemo(() => {
     const parts: string[] = [];
@@ -744,9 +863,26 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
                 <Package size={20} className="text-indigo-600"/> Top 10 Materiais Mais Vendidos
               </h3>
 
-              <div className="bg-slate-50 p-1 rounded-xl flex items-center gap-1 border border-slate-100">
-                <button onClick={() => setMaterialViewMode('top10')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase transition-all ${materialViewMode === 'top10' ? 'bg-indigo-600 text-white' : 'text-slate-500'}`}>Top 10 Mais</button>
-                <button onClick={() => setMaterialViewMode('bottom10')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase transition-all ${materialViewMode === 'bottom10' ? 'bg-indigo-600 text-white' : 'text-slate-500'}`}>Top 10 Menos</button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="bg-slate-50 p-1 rounded-xl flex items-center gap-1 border border-slate-100">
+                  <button
+                    onClick={() => setMaterialGroupMode('familia')}
+                    className={`px-3 py-2 rounded-lg text-[10px] font-black uppercase transition-all ${materialGroupMode === 'familia' ? 'bg-slate-800 text-white' : 'text-slate-500'}`}
+                  >
+                    Por Família (Ex: Perfil)
+                  </button>
+                  <button
+                    onClick={() => setMaterialGroupMode('item')}
+                    className={`px-3 py-2 rounded-lg text-[10px] font-black uppercase transition-all ${materialGroupMode === 'item' ? 'bg-slate-800 text-white' : 'text-slate-500'}`}
+                  >
+                    Por Código/Item
+                  </button>
+                </div>
+
+                <div className="bg-slate-50 p-1 rounded-xl flex items-center gap-1 border border-slate-100">
+                  <button onClick={() => setMaterialViewMode('top10')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase transition-all ${materialViewMode === 'top10' ? 'bg-indigo-600 text-white' : 'text-slate-500'}`}>Top 10 Mais</button>
+                  <button onClick={() => setMaterialViewMode('bottom10')} className={`px-4 py-2 rounded-lg text-[10px] font-black uppercase transition-all ${materialViewMode === 'bottom10' ? 'bg-indigo-600 text-white' : 'text-slate-500'}`}>Top 10 Menos</button>
+                </div>
               </div>
            </div>
            <p className="text-xs text-slate-400 font-bold mb-6 uppercase tracking-wider">
@@ -761,14 +897,14 @@ const DashboardView: React.FC<Props> = ({ financials, products, orders = [] }) =
               <BarChart data={materialRankingData} layout="vertical" margin={{ top: 10, right: 30, left: 20, bottom: 10 }}>
                 <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
                 <XAxis type="number" axisLine={false} tickLine={false} tick={{fontSize: 11, fontWeight: 700, fill: '#94a3b8'}} tickFormatter={(val) => `R$ ${val / 1000}k`} />
-                <YAxis type="category" dataKey="name" width={200} axisLine={false} tickLine={false} tick={{fontSize: 11, fontWeight: 700, fill: '#475569'}} />
+                <YAxis type="category" dataKey="name" width={205} axisLine={false} tickLine={false} tick={{fontSize: 11, fontWeight: 700, fill: '#475569'}} />
                 <Tooltip
                   cursor={{fill: 'transparent'}}
                   contentStyle={{borderRadius: '1rem', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)'}}
                   formatter={(val: any, _name: any, item: any) => {
                     const payload = item?.payload;
-                    const vendidosLabel = `${Number(payload?.unidadesVendidas || 0).toLocaleString('pt-BR')} un/kg`;
-                    const pedidosLabel = `${Number(payload?.qtdPedidosVenda || 0)} reg.`;
+                    const vendidosLabel = `${Number(payload?.unidadesVendidas || 0).toLocaleString('pt-BR')} kg/un`;
+                    const pedidosLabel = `${Number(payload?.qtdPedidosVenda || 0)} vendas`;
                     return [
                       `${formatCurrency(Number(val))} (${vendidosLabel} • ${pedidosLabel})`,
                       `Retorno Financeiro — ${payload?.fullName || ''}`,
